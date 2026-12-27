@@ -494,7 +494,7 @@ slack_app_token = ""
 # Create a Slack app at https://api.slack.com/apps (Socket Mode)
 
 # --- WhatsApp ---
-# WhatsApp — Lets Titan chat through WhatsApp.
+# WhatsApp — Not finished: it cannot start yet. Leave it off.
 whatsapp_enabled = false
 # WhatsApp Phone ID — Business phone ID for WhatsApp messaging.
 whatsapp_phone_id = ""

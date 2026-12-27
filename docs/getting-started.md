@@ -5,7 +5,7 @@ one package. We measured it on a clean Ubuntu 24.04 with 4 processors: see [how 
 
 ## What you need
 
-- **A Linux machine that stays on.** Ubuntu 24.04 is the one we test. 2 processors, 4 GB of memory and 20 GB of disk are the least;
+- **A Linux machine that stays on.** Ubuntu 24.04 is the one we test. 2 processors, 6 GB of memory and 20 GB of disk are the least;
   4 processors and 8 GB are comfortable. More in [Hardware](reference/hardware.md).
 - **A user who may use `sudo`.** The installer shows every command it runs as root.
 - **A language model.** An [Ollama](https://ollama.com) on the same machine is found by itself. Otherwise have a key for Ollama Cloud
@@ -107,5 +107,5 @@ INSTALL_TIME_TABLE
 
 - [Is he well?](operating/diagnostics.md)
 - [Settings](operating/configuration.md)
-- [Telegram, Discord, Slack, WhatsApp](comm-channels.md)
+- [Telegram, Discord, Slack](comm-channels.md)
 - [Upgrade](operating/upgrading.md)

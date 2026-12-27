@@ -362,7 +362,8 @@ def test_gate_skips_nonconverter_with_recent_probe(teacher, temp_db):
     assert sum(r.get("api_calls", 0) for r in results.values()) == 2
 
 
-def test_scale_converter_full_explore_probe_floor(teacher, temp_db):
+def test_scale_converter_full_explore_probe_floor(teacher, temp_db, setting):
+    setting("events_teacher", topic_search_count=10)
     """Converter fetched at full count; an explore-due gated source at floor."""
     teacher._db = temp_db
     teacher._db.get_source_conversion_scores = lambda titan_id, window_s=0: {

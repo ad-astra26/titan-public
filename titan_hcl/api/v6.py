@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 
 from . import dashboard as _dash
 from . import v6_manifest as _m
+from .doors import every_door
 from .v6_manifest import RouteSpec
 
 logger = logging.getLogger(__name__)
@@ -554,7 +555,7 @@ async def get_v6_manifest(request: Request) -> JSONResponse:
         row["freshness_s"] = round(min(ages), 3) if ages else None
 
     live_paths = set()
-    for r in request.app.routes:
+    for r in every_door(request.app):
         rp = getattr(r, "path", "")
         methods = getattr(r, "methods", None)
         if rp.startswith("/v6") and methods:

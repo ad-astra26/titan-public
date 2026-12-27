@@ -44,8 +44,9 @@ def test_first_installation_and_upgrade_install_the_same_way(monkeypatch, tmp_pa
     monkeypatch.setattr(phases.subprocess, "run", lambda cmd, **k: seen.append((cmd, k.get("env", {}))) or Done())
     phases.pip_install_titan(tmp_path / "pip", tmp_path)
     manage.pip_install_titan(tmp_path / "pip", tmp_path)
-    (first, env), (upgrade, env2) = seen
-    assert first == upgrade and phases.TORCH_CPU_INDEX in first
+    first, upgrade = seen[:2], seen[2:]
+    assert first == upgrade and phases.TORCH_CPU_INDEX in first[0][0]
+    env, env2 = first[0][1], upgrade[0][1]
     assert env["CMAKE_BUILD_PARALLEL_LEVEL"] == env2["CMAKE_BUILD_PARALLEL_LEVEL"] == str(phases.compile_jobs())
 
 

@@ -7,7 +7,7 @@ from titan_hcl.logic.social_x_gateway import SocialXGateway
 
 # Persistence resolves through TITAN_DATA_DIR; without this the objects built here write the repo's
 # data/ (the LIVE Titan's state in the shared checkout). Guarded by conftest's data/ write detector.
-pytestmark = pytest.mark.usefixtures("titan_data_dir")
+pytestmark = pytest.mark.usefixtures("titan_data_dir", "x_is_on")
 
 R422 = {"status": "error", "message": "API returned status 422"}
 R226 = {"status": "error",

@@ -10,7 +10,7 @@ python3 -m scripts.setup_titan install --resume
 
 | It says | Do |
 |---|---|
-| Python 3.11 or newer is needed | use Ubuntu 24.04 or Debian 12; on Ubuntu 22.04 install a newer Python first |
+| `Python 3.12 is needed` | use Ubuntu 24.04; his packages are tested with its Python only |
 | `pip install exited …` while building `llama-cpp-python` | the machine ran out of memory: close other programs, or give it 8 GB |
 | no release with this name | leave out `--tag`; the newest release is taken |
 | the wallet has too little SOL | send SOL to the address it shows; the ceremony waits |
@@ -56,7 +56,8 @@ on: [Channels](../comm-channels.md).
 
 ## He is slow
 
-- With a model on your own machine, most of the time is the model's. Try `ollama run <model>` for comparison.
+- With a model on your own machine, most of the time is the model's. He waits 80 seconds for it. Without a graphics card that is often not enough:
+  take a smaller model or one from a cloud.
 - Less than 1 GB of free memory slows everything. `free -h`
 
 ## The disk is getting full

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
+from titan_hcl.api.doors import every_door
 from titan_hcl.bus import CHAT_MODE_OWN_WORDS
 from titan_hcl.api import auth, create_app, visitors
 
@@ -211,7 +212,7 @@ def test_every_address_of_the_chat_page_leads_to_a_door_he_has(his):
     chat, panel = (PAGE / "lib/chat.ts").read_text(), (PAGE / "components/chat/MakerPanel.tsx").read_text()
     asked = set(re.findall(r"chatPath\(\s*titanId,\s*'([^']+)'", chat + panel))
     assert asked == {"/chat", "/chat/stream", "/chat/limit", "/chat/maker/presence-nonce", "/chat/maker/verify-presence", "/v6/synthesis/turn_feedback"}
-    doors = {r.path for r in his.app.routes}
+    doors = {r.path for r in every_door(his.app)}
     for address in asked:
         assert passed_on("/api" + address) == "http://t1" + address and address in doors, address
     assert not re.search(r"['\"`]/chat/", panel.replace("chatPath(titanId, '/chat/", "")), "the panel goes the same way"

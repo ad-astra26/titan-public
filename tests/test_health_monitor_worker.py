@@ -161,7 +161,7 @@ def test_social_x_heal_returns_none_on_pipeline_down():
     assert action is None
 
 
-def test_social_x_check_missing_api_key_pipeline_down(monkeypatch):
+def test_social_x_check_missing_api_key_pipeline_down(monkeypatch, x_is_on):
     import titan_hcl.health.social_x as _sx
     monkeypatch.setattr(_sx, "load_titan_params", lambda **kw: {})
     sx = SocialXHealthCheck({"api_key": "", "user_name": "u"})

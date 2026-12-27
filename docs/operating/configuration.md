@@ -47,7 +47,7 @@ max_daily_sol_spend = 0.01              # what he may spend a day
 local_rolling_days = 30                 # how long daily backups stay on the disk
 
 [channels]
-telegram_enabled = false                # see "Telegram, Discord, Slack, WhatsApp"
+telegram_enabled = false                # see "Telegram, Discord, Slack"
 ```
 
 ## After an upgrade

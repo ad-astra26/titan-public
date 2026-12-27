@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://github.com/ad-astra26/titan-public/releases"><img src="https://img.shields.io/github/v/release/ad-astra26/titan-public?include_prereleases&color=d4a843&label=release" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Linux%20x86__64-3b6ea5" alt="Linux x86_64">
-  <img src="https://img.shields.io/badge/python-3.11%2B-3b6ea5" alt="Python 3.11 or newer">
+  <img src="https://img.shields.io/badge/python-3.12-3b6ea5" alt="Python 3.12">
   <img src="https://img.shields.io/badge/rust-9%20small%20programs-b7410e" alt="Rust">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4c8c4a" alt="MIT license"></a>
 </p>
@@ -38,7 +38,7 @@ honestly what comes of it.
 
 ## Install
 
-You need a Linux machine (Ubuntu 24.04 is the one we test), 2 processors, 4 GB of memory (8 is better), 20 GB of disk, and a language model:
+You need a Linux machine (Ubuntu 24.04 is the one we test), 2 processors, 6 GB of memory (8 is better), 20 GB of disk, and a language model:
 an [Ollama](https://ollama.com) of your own, or a key for Ollama Cloud or [OpenRouter](https://openrouter.ai).
 
 ```bash
@@ -64,7 +64,7 @@ More: [the three ways](docs/setup-modes.md).
 Open **https://127.0.0.1:7799** on his machine (your browser will ask once about the certificate, he made it himself). That is his console:
 talk to him, watch his moods, change his settings. From another computer: [how to reach it](docs/getting-started.md#reach-him-from-another-computer).
 
-He can also answer on [Telegram, Discord, Slack or WhatsApp](docs/comm-channels.md).
+He can also answer on [Telegram, Discord or Slack](docs/comm-channels.md).
 
 If he does not answer at once, he may be dreaming. He will answer when he wakes up.
 

@@ -527,6 +527,31 @@ def _hermetic_titan_data_dir():
 
 
 @pytest.fixture
+def setting(monkeypatch):
+    """`setting("social_x", enabled=True)`: what this test needs of his settings, whatever stands in the config.toml
+    beside it.
+    """
+    def set_(section, **values):
+        import titan_hcl.params as params
+        real = params.get_params
+
+        def got(name, *args, **kwargs):
+            found = real(name, *args, **kwargs)
+            return {**(found or {}), **values} if name == section else found
+        for module in list(sys.modules.values()):
+            if getattr(module, "get_params", None) is real:
+                monkeypatch.setattr(module, "get_params", got)
+    return set_
+
+
+@pytest.fixture
+def x_is_on(setting):
+    """X is off in a new Titan; these tests are about what happens when it is on."""
+    import titan_hcl.logic.social_x_gateway  # noqa: F401  (its name for `get_params` must exist before it is changed)
+    setting("social_x", enabled=True)
+
+
+@pytest.fixture
 def titan_data_dir(tmp_path, monkeypatch):
     """This test's own TITAN_DATA_DIR — the data dir the kernel hands every worker in production."""
     d = tmp_path / "titan_data"

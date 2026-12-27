@@ -7,7 +7,7 @@ change the model at any time without changing him, though a weaker model speaks 
 
 | | Good for | You need |
 |---|---|---|
-| **Ollama on your machine** | nothing leaves the house, no bill | a strong machine; a small model talks, but follows him poorly |
+| **Ollama on your machine** | nothing leaves the house, no bill | a graphics card; a small model talks, but follows him poorly |
 | **Ollama Cloud** | large open models without a graphics card | a key from [ollama.com](https://ollama.com) |
 | **OpenRouter** | the widest choice of models, pay for what you use | a key from [openrouter.ai](https://openrouter.ai) |
 
@@ -52,6 +52,8 @@ ollama_cloud_base_url = "http://localhost:11434/v1"
 ollama_cloud_heavy_model = "qwen3:8b"            # a model you have pulled
 ollama_cloud_light_model = "qwen3:8b"
 ```
+
+Whatever model his code asks for, a line to your own machine answers with one of these two. He waits up to 80 seconds for it.
 
 Models disappear from the clouds. If he suddenly cannot answer, look first whether his model still exists: `ollama list` at home, or the
 provider's list.

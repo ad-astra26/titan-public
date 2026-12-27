@@ -5,7 +5,7 @@
 | To | What | When |
 |---|---|---|
 | Your language model | your messages, and what he adds from his state and memory | with every answer and when he thinks by himself; stays at home with an Ollama of your own |
-| Telegram, Discord, Slack, WhatsApp | the conversations there | only if you switch one on |
+| Telegram, Discord, Slack | the conversations there | only if you switch one on |
 | Search engines and web pages | what he is looking for | when he researches; through a search service on your machine |
 | Solana | his birth record, seals (fingerprints) of his memory | devnet and mainnet |
 | Arweave | his backups | mainnet only |

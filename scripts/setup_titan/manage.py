@@ -11,7 +11,7 @@ from .binaries import build_release_binaries, fetch_release_binaries, run_binari
 from . import channels, console
 from .channels import run_channels_phase
 from .modes import Mode
-from .preflight import Result
+from .preflight import PYTHON, Result
 from .systemd_runner import (
     UNIT_DEST,
     UNIT_NAME,
@@ -39,8 +39,10 @@ def _venv_python(root: Path) -> Path:
 
 
 def pip_install_titan(pip: Path, root: Path) -> int:
+    """Everything he has to the tested state: the research packages too, when they are installed."""
     from .phases import pip_install_titan as install
-    return install(pip, root)
+    has_research = any((pip.parents[1] / "lib").glob("python3*/site-packages/unstructured"))
+    return install(pip, root, extra="[research]" if has_research else "")
 
 
 def _render(results: list[Result]) -> int:
@@ -99,6 +101,11 @@ def run_upgrade(*, tag: str | None, build_rust: bool, api_port: int = DEFAULT_AP
     mode = Mode(st["mode"]) if st.get("mode") else Mode.LOCAL
     section(f"Upgrade — {root}" + (f" → {tag}" if tag else " (binaries refresh only)"))
 
+    env = root / "test_env"
+    if env.exists() and not (env / "lib" / "python{}.{}".format(*PYTHON)).exists():
+        return _render([Result("upgrade", "fail", "his packages are tested with Python 3.12, and test_env was made with another. Nothing was changed; he runs on.",
+                               f"On Ubuntu 24.04 move {env} away and run the installer again: it makes a new one and keeps his data and identity.")])
+
     # 1. stop the running service so files/binaries can be swapped safely
     _sudo(["systemctl", "stop", UNIT_NAME], explain="stop Titan before upgrading")
 
@@ -113,9 +120,9 @@ def run_upgrade(*, tag: str | None, build_rust: bool, api_port: int = DEFAULT_AP
     # 3. refresh Python deps
     pip = root / "test_env" / "bin" / "pip"
     if pip.exists():
-        cprint("  Refreshing Python dependencies (pip install -e .)…", role="text_strong")
+        cprint("  Bringing the Python packages to the tested versions…", role="text_strong")
         if pip_install_titan(pip, root):
-            return _render([Result("upgrade", "fail", "pip install -e . failed",
+            return _render([Result("upgrade", "fail", "the Python packages could not be installed",
                                    "Inspect the pip output above.")])
 
     # 4. refresh the Rust binaries (force re-acquire, not the install-time skip)

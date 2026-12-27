@@ -198,11 +198,14 @@ def compile_jobs(meminfo: Path = Path("/proc/meminfo"), cores: int | None = None
 
 
 def pip_install_titan(pip: Path, install_root: Path, *, extra: str = "") -> int:
-    """The one way Titan's packages are installed (first time, upgrade, research): torch without the 5 GB for
-    graphics cards.
+    """The one way Titan's packages are installed (first time, upgrade, research): exactly the tested ones, each with
+    its checksum, then he himself.
     """
-    return subprocess.run([str(pip), "install", "--extra-index-url", TORCH_CPU_INDEX, "-e", f"{install_root}{extra}"],
-                          env={**os.environ, "CMAKE_BUILD_PARALLEL_LEVEL": str(compile_jobs())}).returncode
+    lock = install_root / "requirements" / ("research.lock" if extra else "base.lock")
+    packages = [str(pip), "install", "--extra-index-url", TORCH_CPU_INDEX, "--require-hashes", "-r", str(lock)]
+    himself = [str(pip), "install", "--no-deps", "-e", str(install_root)]
+    env = {**os.environ, "CMAKE_BUILD_PARALLEL_LEVEL": str(compile_jobs())}
+    return subprocess.run(packages, env=env).returncode or subprocess.run(himself, env=env).returncode
 
 
 def _pip_install_research(pip: Path, install_root: Path, *, minimal: bool) -> list[Result]:
@@ -233,7 +236,7 @@ def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]
             subprocess.check_call([sys.executable, "-m", "venv", str(venv_dir)])
         except subprocess.CalledProcessError as e:
             return [Result("venv", "fail", f"venv create exited {e.returncode}",
-                           "Ensure python3.11-venv is installed: sudo apt install python3.11-venv")]
+                           "Ensure python3-venv is installed: sudo apt install python3-venv")]
         results.append(Result("venv", "ok", f"created at {venv_dir}"))
     else:
         results.append(Result("venv", "ok", f"already present at {venv_dir}"))
@@ -243,10 +246,10 @@ def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]
         return [Result("pip", "fail", f"pip missing at {pip}",
                        "venv creation appears incomplete; delete test_env/ and re-run.")]
 
-    cprint("  Upgrading pip + setuptools + wheel…", role="text_strong")
-    subprocess.check_call([str(pip), "install", "--upgrade", "pip", "setuptools", "wheel"])
+    cprint("  Upgrading pip…", role="text_strong")
+    subprocess.check_call([str(pip), "install", "--upgrade", "pip"])
 
-    cprint("  Installing Titan core dependencies (pip install -e .) — this can take several minutes…",
+    cprint("  Installing Titan's core packages — this can take several minutes…",
            role="text_strong")
     if rc := pip_install_titan(pip, install_root):
         return [Result("pip", "fail", f"pip install exited {rc}",

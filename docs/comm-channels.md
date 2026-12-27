@@ -1,4 +1,4 @@
-# Telegram, Discord, Slack, WhatsApp
+# Telegram, Discord, Slack
 
 You can always talk to him in his [console](getting-started.md#say-hello). He can also answer where you already are. One small service,
 `titan-channels`, carries the messages; he recognises each person by their account there and remembers them apart.
@@ -29,6 +29,8 @@ If you gave the token during the installation, all this is done.
 
 ## Discord
 
+We use Telegram every day. Discord and Slack are written the same way and have not been tried by us for a while; tell us if something is wrong.
+
 Create a bot at [discord.com/developers](https://discord.com/developers/applications), then the same steps with:
 
 ```toml
@@ -46,18 +48,6 @@ Create an app at [api.slack.com](https://api.slack.com/apps) with Socket Mode:
 slack_enabled = true            # in titan_hcl/config.toml
 slack_bot_token = "xoxb-…"      # in ~/.titan/secrets.toml
 slack_app_token = "xapp-…"      # in ~/.titan/secrets.toml
-```
-
-## WhatsApp
-
-Through Meta's WhatsApp Business API. Meta must be able to reach your machine from the internet, so this needs the most work:
-
-```toml
-[channels]
-whatsapp_enabled = true         # in titan_hcl/config.toml
-whatsapp_phone_id = "…"
-whatsapp_token = "…"            # in ~/.titan/secrets.toml
-whatsapp_verify_token = "…"     # in ~/.titan/secrets.toml
 ```
 
 ## Commands

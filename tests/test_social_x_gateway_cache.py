@@ -4,6 +4,8 @@ from unittest.mock import patch, MagicMock
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("x_is_on")
+
 from titan_hcl.logic.social_x_gateway import SocialXGateway
 
 

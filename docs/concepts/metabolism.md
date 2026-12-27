@@ -39,18 +39,18 @@ the chain. On mainnet a fingerprint of it goes to Solana.
 
 ## Energy
 
-A Titan with a wallet lives from it. How much SOL is there decides how much he does:
+A Titan with a wallet lives from it. How much SOL is there is meant to decide how much he does:
 
 | SOL in his wallet | He is | What changes |
 |---|---|---|
-| more than 1 | thriving | nothing is held back |
-| 0.3 to 1 | well | nothing is held back |
-| 0.15 to 0.3 | saving | about half as active |
-| 0.05 to 0.15 | surviving | memory and state go on; no research, art or on-chain writing |
-| below 0.05 | in need | he asks his maker for help |
-| below 0.01 | hibernating | saves everything and rests |
+| more than 0.15 | thriving | nothing is held back |
+| 0.05 to 0.15 | well | nothing is held back |
+| 0.02 to 0.05 | saving | about half as active |
+| 0.01 to 0.02 | surviving | memory and state go on; no research, art or on-chain writing |
+| below 0.01 | hibernating | he rests until somebody helps |
 
-LOCAL_ENERGY_NOTE
+**Not switched on yet.** The levels are written and can be read, but today nothing is held back: he lives on with an empty wallet too. A Titan without
+a wallet has no such worry; he is always well.
 
 ## See it
 

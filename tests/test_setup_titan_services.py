@@ -115,7 +115,7 @@ def test_research_install_uses_cpu_index_and_extra(monkeypatch, tmp_path):
     out = phases._pip_install_research(tmp_path / "pip", tmp_path, minimal=False)
     cmd = captured[0]
     assert "--extra-index-url" in cmd and phases.TORCH_CPU_INDEX in cmd   # never CUDA
-    assert f"{tmp_path}[research]" in cmd                                  # the extra, editable
+    assert str(tmp_path / "requirements" / "research.lock") in cmd
     assert out[0].severity == "ok"
 
 
@@ -125,52 +125,18 @@ def test_research_install_failure_is_fail_result(monkeypatch, tmp_path):
     assert out[0].severity == "fail" and "[research]" in out[0].detail
 
 
-# ── pyproject pin-drift guard (gate offline) ─────────────────
+# ── which packages the research extra is made of; their exact versions: tests/test_a_new_titan_gets_tested_packages.py ──
 
-def test_research_pyproject_pins_match_t1_set():
-    """"""
-    import tomllib
-    from pathlib import Path
-    root = Path(__file__).resolve().parents[1]
-    with open(root / "pyproject.toml", "rb") as fh:
-        cfg = tomllib.load(fh)
-    base = cfg["project"]["dependencies"]
-    research = cfg["project"]["optional-dependencies"]["research"]
-
-    assert "html2text==2025.4.15" in base
-    assert not any("html2text" in r for r in research)   # moved out of the extra
-    assert "trafilatura==2.1.0" in base
-    everything = base + [r for extra in cfg["project"]["optional-dependencies"].values() for r in extra]
-    assert not [r for r in everything if "crawl4ai" in r or "playwright" in r]
-    assert set(research) == {
-        "unstructured[pdf,docx,pptx,xlsx]==0.21.5",
-        "unstructured-inference==1.5.2",
-        "onnxruntime==1.22.1",
-        "nltk==3.9.3",
-        "ollama==0.6.1",
-    }
-
-
-def test_research_pins_are_what_this_venv_actually_runs():
-    """"""
-    import importlib.metadata as md
+def test_research_extra_holds_the_document_readers_and_no_browser():
+    """html2text is in BASE (load-bearing for the default fast scrape, not behind --minimal), beside trafilatura."""
     import re
     import tomllib
     from pathlib import Path
     with open(Path(__file__).resolve().parents[1] / "pyproject.toml", "rb") as fh:
-        cfg = tomllib.load(fh)
-    pins = list(cfg["project"]["optional-dependencies"]["research"])
-    pins += [d for d in cfg["project"]["dependencies"] if d.startswith(("trafilatura==", "html2text=="))]
-    assert len(pins) == 7
-    installed = {}
-    for spec in pins:
-        name = re.split(r"[=\[]", spec)[0]
-        try:
-            installed[name] = md.version(name)
-        except md.PackageNotFoundError:
-            installed[name] = None
-    if not any(installed.values()):
-        pytest.skip("none of the [research] stack is installed in this environment (a --minimal install)")
-    drift = {re.split(r"[=\[]", spec)[0]: (spec.split("==")[1], installed[re.split(r"[=\[]", spec)[0]])
-             for spec in pins if installed[re.split(r"[=\[]", spec)[0]] != spec.split("==")[1]}
-    assert not drift, f"pinned vs installed (None = missing): {drift}"
+        project = tomllib.load(fh)["project"]
+    names = lambda specs: {re.split(r"[=<>\[~ ]", s)[0] for s in specs}
+    extras = project["optional-dependencies"]
+    assert names(extras["research"]) == {"unstructured", "unstructured-inference", "onnxruntime", "nltk", "ollama"}
+    assert {"html2text", "trafilatura"} <= names(project["dependencies"])
+    everything = names(project["dependencies"] + [r for e in extras.values() for r in e])
+    assert not [n for n in everything if "crawl4ai" in n or "playwright" in n]

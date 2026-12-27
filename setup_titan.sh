@@ -21,7 +21,7 @@ PUBLIC_REPO="https://github.com/ad-astra26/titan-public.git"
 RELEASES_API="https://api.github.com/repos/ad-astra26/titan-public/releases?per_page=1"
 DEFAULT_REF=""               # empty ⇒ auto-resolve the latest published (pre)release
 DEFAULT_DIR="${HOME}/titan"
-MIN_PY_MINOR=11               # require Python 3.11+
+PY_WANTED="3.12"             # the one his packages are tested with
 
 # ── brand-ish output (no deps) ──────────────────────────────────────────────
 _haze()  { printf '\033[38;2;229;199;158m%s\033[0m\n' "$*"; }
@@ -126,11 +126,9 @@ command -v python3 >/dev/null 2>&1 || _die "python3 not found (prerequisite inst
 [[ "$(id -u)" -eq 0 ]] || command -v sudo >/dev/null 2>&1 || \
     _warn "Not root and sudo missing — the systemd install phase will fail."
 
-PY_MINOR="$(python3 -c 'import sys; print(sys.version_info.minor)')"
-PY_MAJOR="$(python3 -c 'import sys; print(sys.version_info.major)')"
-[[ "$PY_MAJOR" -eq 3 && "$PY_MINOR" -ge "$MIN_PY_MINOR" ]] || _die \
-"Python 3.${MIN_PY_MINOR}+ required (found ${PY_MAJOR}.${PY_MINOR}). \
-Ubuntu 24.04+ ships 3.12 natively; on 22.04 (3.10) add a Python 3.11+ backport (deadsnakes) first."
+PY_FOUND="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+[[ "$PY_FOUND" == "$PY_WANTED" ]] || _die \
+"Python ${PY_WANTED} is needed (found ${PY_FOUND}): Titan's packages are tested with it. Ubuntu 24.04 has it."
 
 # ── 2. clone (or update) the PUBLIC repo at the pinned ref ───────────────────
 if [[ -d "$DIR/.git" ]]; then

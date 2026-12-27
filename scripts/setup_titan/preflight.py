@@ -5,6 +5,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -13,6 +14,9 @@ from . import state as install_state
 from .modes import Mode, spec_for
 
 Severity = Literal["ok", "warn", "fail"]
+
+
+PYTHON = (3, 12)                 # the one `requirements/*.lock` are made for and tested with
 
 
 @dataclass
@@ -46,12 +50,10 @@ def check_os() -> Result:
 
 
 def check_python() -> Result:
-    import sys
     v = sys.version_info
-    if (v.major, v.minor) < (3, 11):
-        return Result("python", "fail",
-                      f"Python {v.major}.{v.minor} — need ≥3.11.",
-                      "Install Python 3.11+: sudo apt install python3.11 python3.11-venv")
+    if (v.major, v.minor) != PYTHON:
+        return Result("python", "fail", f"Python {v.major}.{v.minor}: Titan's packages are tested with Python 3.12 only.",
+                      "Use Ubuntu 24.04, whose own Python is 3.12.")
     return Result("python", "ok", f"Python {v.major}.{v.minor}.{v.micro}")
 
 
@@ -86,14 +88,14 @@ def check_resources(install_root: Path) -> list[Result]:
             kv = {ln.split(":")[0]: ln.split(":")[1].strip() for ln in f if ":" in ln}
         ram_kb = int(kv["MemTotal"].split()[0])
         ram_gb = ram_kb / 1024 / 1024
-        if ram_gb < 3.5:
+        if ram_gb < 5.5:
             out.append(Result("ram", "fail",
-                              f"{ram_gb:.1f} GB RAM — minimum 4 GB (headless, Telegram-only).",
-                              "Increase VPS RAM to ≥4 GB (≥8 GB recommended with Observatory)."))
+                              f"{ram_gb:.1f} GB RAM: Titan alone takes about 4 GB, so 6 GB is the least.",
+                              "Use a machine with 8 GB."))
         elif ram_gb < 7.5:
             out.append(Result("ram", "warn",
-                              f"{ram_gb:.1f} GB RAM — meets minimum (4 GB) but below recommended (8 GB).",
-                              "Observatory + heavy LLM use will be tight. 8 GB recommended."))
+                              f"{ram_gb:.1f} GB RAM: enough to run, but there is little left beside him.",
+                              "8 GB is recommended."))
         else:
             out.append(Result("ram", "ok", f"{ram_gb:.1f} GB RAM"))
     except (OSError, KeyError, ValueError):

@@ -19,9 +19,11 @@ brings them up to date. Your values and his memory stay.
 - **A new Titan starts with every setting he needs,** each one explained. Several parts of him were switched off without a word before, because their
   settings were missing.
 - **Older settings are brought up to date** by `upgrade` and `repair`; a copy of the old file is kept.
+- **Every Titan gets the packages we tested,** each with its checksum, instead of the newest ones of the day. He needs Python 3.12 now, which Ubuntu 24.04
+  has, and 6 GB of memory.
 - **He answers only on his own machine** until you decide otherwise. Before, his state could be read by everybody who reached port 7777.
 - **His own console** at https://127.0.0.1:7799: chat, state, system, settings. It also works while he is down, and tells you why.
-- **Telegram, Discord, Slack and WhatsApp work after the installation**, as a service of their own, and he knows who is writing to him. X is gone for now:
+- **Telegram, Discord and Slack have a service of their own that the installer sets up,** and he knows who is writing to him. X is gone for now:
   the service he used has ended.
 
 ### How he lives
@@ -51,7 +53,8 @@ brings them up to date. Your values and his memory stay.
 ### Known
 
 - He cannot post on X.
-- A local model of a few billion parameters can hold a conversation but does him little justice.
+- A language model of your own needs a graphics card, and a small one does him little justice.
+- WhatsApp is not finished. His energy levels are shown, but nothing is held back yet when his wallet is nearly empty.
 - Turning a local Titan into a mainnet Titan is not possible.
 
 ---

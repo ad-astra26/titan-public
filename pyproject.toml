@@ -1,8 +1,8 @@
 [project]
 name = "titan-hcl"
 version = "0.1.0"
-description = "Titan Memory Architecture: Sovereign AI with Graph Memory, On-Chain Identity, and Offline RL for OpenClaw Agents"
-requires-python = ">=3.11"
+description = "Titan: an AI being with a memory of his own life, an identity on Solana, and learning that belongs to him"
+requires-python = ">=3.12,<3.13"      # unstructured-inference and the packages in requirements/ are for 3.12
 license = {text = "MIT"}
 authors = [
     {name = "Titan Project"},
@@ -23,6 +23,7 @@ dependencies = [
     "numpy>=1.26.0",                   # Pervasive (tensors, trinity vectors) — directly imported ~90×
     "scipy>=1.11.0",                   # Cognition math (clustering / consolidation analytics)
     "scikit-learn>=1.3.0",            # Clustering / meta-cognition analytics
+    "pyarrow>=14.0.0",                # Whole tables into DuckDB at once (which memories are awake: 66 times faster than row by row)
 
     # Cognitive / Agent runtime
     "agno[openai,sqlite]==2.6.9",     # Agent framework (chat). [openai]→OpenRouter/OpenAILike models;
@@ -32,6 +33,7 @@ dependencies = [
     # Blockchain (graceful degradation if absent)
     "solders>=0.21.0",                 # Solana primitives (Pubkey, Keypair, Instruction)
     "solana>=0.34.0",                  # Solana RPC client (AsyncClient)
+    "based58>=0.1.1",                  # Addresses of compressed accounts (the fingerprint of his state on Solana)
     "cryptography>=42.0.0",           # AES-256-GCM encryption, PBKDF2 key derivation
     "PyJWT>=2.8.0",                   # JWT auth (internal_key / Privy session validation)
 
@@ -42,10 +44,14 @@ dependencies = [
     "aiohttp>=3.9.0",                 # Async HTTP client (sage / social / streaming paths)
     "requests>=2.31.0",              # Sync HTTP (RPC helpers, simple fetches)
     "websockets>=12.0",               # Real-time event stream (Observatory WebSocket)
-    "trafilatura==2.1.0",             # Main-content extraction — the DEFAULT "fast" sage scrape (strips nav/ads/boilerplate, SIGIR'23 F1 0.883; load-bearing → base)
-    "html2text==2025.4.15",           # HTML→markdown — html2text FALLBACK when trafilatura extracts nothing (load-bearing → base)
+    "trafilatura>=2.1.0",             # Main-content extraction — the DEFAULT "fast" sage scrape (strips nav/ads/boilerplate, SIGIR'23 F1 0.883; load-bearing → base)
+    "html2text>=2025.4.15",           # HTML→markdown — html2text FALLBACK when trafilatura extracts nothing (load-bearing → base)
 
     "python-telegram-bot>=21.0",      # Telegram bot (the always-on comm channel)
+
+    "discord.py>=2.3.0",              # The other channels; each one is off until its token is there
+    "slack-bolt>=1.18.0",
+    "qrcode>=7.4",                    # The code a phone scans to pair with the console
 
     # Process / runtime infrastructure
     "psutil>=5.9.0",                  # Resource sensing (Guardian, health, metabolism)
@@ -67,28 +73,28 @@ dependencies = [
 [project.optional-dependencies]
 
 research = [
-    "unstructured[pdf,docx,pptx,xlsx]==0.21.5",  # Document intelligence (Sage document_processor)
-    "unstructured-inference==1.5.2",             # Layout detection (CPU onnxruntime)
-    "onnxruntime==1.22.1",                       # CPU inference for unstructured layout
-    "nltk==3.9.3",                               # Tokenization for unstructured
-    "ollama==0.6.1",                             # Ollama CLOUD client (distillation; NOT a local daemon)
+    "unstructured[pdf,docx,pptx,xlsx]>=0.21.5",  # Document intelligence (Sage document_processor)
+    "unstructured-inference>=1.5.2",             # Layout detection (CPU onnxruntime)
+    "onnxruntime>=1.22.1",                       # CPU inference for unstructured layout
+    "nltk>=3.9.3",                               # Tokenization for unstructured
+    "ollama>=0.6.1",                             # Ollama CLOUD client (distillation; NOT a local daemon)
 ]
 
 # ARC-AGI capability: the abstraction-and-reasoning challenge solver (opt-in).
-# Install: pip install openclaw-plugin-titan[arc]
+# Install: pip install -e .[arc]
 arc = [
     "arcengine>=0.9.0",              # ARC-AGI-3 game engine client
     "arc-agi>=0.9.0",               # ARC-AGI task primitives
 ]
 
 # Sovereign stack: ZK-Vault and Anchor program interaction
-# Install: pip install openclaw-plugin-titan[sovereign]
+# Install: pip install -e .[sovereign]
 sovereign = [
     "anchorpy>=0.20.1",              # Anchor IDL interaction for titan_zk_vault
 ]
 
-# Development: test document generation + QR codes for genesis ceremony
-# Install: pip install openclaw-plugin-titan[dev]
+# Development: test document generation, analysis
+# Install: pip install -e .[dev]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.23.0",
@@ -100,15 +106,15 @@ dev = [
     "python-docx>=1.1.0",           # DOCX generation (test fixtures)
     "python-pptx>=0.6.23",          # PPTX generation (test fixtures)
     "openpyxl>=3.1.2",              # XLSX generation (test fixtures)
-    "qrcode>=7.4",                   # QR code for Shard 1 display in genesis ceremony
+    "pyflakes>=3.0.0",               # finds names that do not exist (test_what_he_found_out_reaches_his_teacher)
     "libcst>=1.1.0",                # AST analysis for arch_map deep wiring scans
     "matplotlib>=3.8.0",            # Plots for arch_map / telemetry analysis scripts
 ]
 
 # Everything: full sovereign deployment
-# Install: pip install openclaw-plugin-titan[full]
+# Install: pip install -e .[full]
 full = [
-    "openclaw-plugin-titan[research,sovereign,arc,dev]",
+    "titan-hcl[research,sovereign,arc,dev]",
 ]
 
 # ── Entry Points ───────────────────────────────────────────────────────────────
