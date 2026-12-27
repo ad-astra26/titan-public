@@ -660,3 +660,12 @@ def titan_data_dir(tmp_path, monkeypatch):
     d.mkdir()
     monkeypatch.setenv("TITAN_DATA_DIR", str(d))
     return d
+
+
+def pytest_collection_finish(session):
+    """Many test files put `scripts/` first in the search path while they are read. There `scripts/titan_hcl.py`
+    hides the package `titan_hcl` from every child process a test starts, so the repository itself comes first
+    again before the first test runs.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path[:] = [root] + [p for p in sys.path if os.path.abspath(p or ".") != root]
