@@ -172,5 +172,5 @@ def run_genesis_phase(install_root: Path, mode: Mode, *, venv_python: Path,
         results.append(Result("identity", "warn",
                               "mainnet burn complete — plaintext keypair deleted.",
                               "This Titan boots only after Resurrection (2-of-3 Shamir) via "
-                              "`setup_titan restore` (W1.5)."))
+                              "`setup_titan restore`."))
     return results

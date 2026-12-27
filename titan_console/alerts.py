@@ -93,7 +93,7 @@ def format_alert(ctx: Context, status: dict) -> str:
     if tail:
         snippet = "\n".join(tail[-3:])
         lines.append(f"last log:\n```\n{snippet}\n```")
-    lines.append("TC² console is still up — open it for System/Settings.")
+    lines.append("His console is still up — open it for System/Settings.")
     return "\n".join(lines)
 
 

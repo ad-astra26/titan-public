@@ -1,4 +1,4 @@
-"""7-phase install walker — orchestrates the wizard past preflight."""
+"""The steps of an installation after the first look at the machine (`preflight.run_preflight`), in order."""
 from __future__ import annotations
 
 import getpass
@@ -280,7 +280,6 @@ def run_venv_phase(install_root: Path, *, minimal: bool = False) -> list[Result]
 class PhaseDef:
     id: str           # "phase_2", "phase_3", … (used as install_state key)
     title: str
-    sub_phase: str    # which.<letter> owns this body
     runner: Callable  # takes (ctx) -> list[Result]
 
 
@@ -303,73 +302,73 @@ def run_phases(*, state: dict, mode: Mode, install_root: Path, default: bool,
 
     if resurrect:
         phases: list[tuple[PhaseDef, Callable[[], list[Result]]]] = [
-            (PhaseDef("phase_provision", "Toolchain provisioning (Rust · Solana · Node)", "RFP-provisioner", None),
+            (PhaseDef("phase_provision", "Tools for Solana", None),
              lambda: run_provision_phase(install_root, mode, pins, resurrect=True,
                                          prompter=prompter, default=default)),
-            (PhaseDef("phase_3", "Venv + Python deps", "W1.b", None),
+            (PhaseDef("phase_3", "His Python packages (this takes the longest)", None),
              lambda: run_venv_phase(install_root, minimal=minimal)),
-            (PhaseDef("phase_services", "Research services (SearXNG + OCR)", "RFP-provisioner", None),
+            (PhaseDef("phase_services", "Search service and reading of documents", None),
              lambda: run_services_phase(install_root, minimal=minimal)),
-            (PhaseDef("phase_bin", "Rust daemon binaries", "W1.b", None),
+            (PhaseDef("phase_bin", "His Rust programs", None),
              lambda: run_binaries_phase(install_root, tag=tag or "main", build_rust=build_rust)),
-            (PhaseDef("phase_resurrect", "🜂 Sovereign Resurrection", "W1.5/D1", None),
+            (PhaseDef("phase_resurrect", "Bringing him back", None),
              lambda: run_resurrect_phase(install_root, venv_python=venv_python(install_root),
                                          titan_id=state.get("titan_id"), rpc_url=rpc_url,
                                          das_rpc_url=das_rpc_url,
                                          verify_only=verify_only, config_src=config_src,
                                          titan_pubkey=titan_pubkey, best_effort=best_effort)),
-            (PhaseDef("phase_7", "Systemd install + first start + health", "W1.e", None),
+            (PhaseDef("phase_7", "Service, first start, health", None),
              lambda: run_systemd_phase(state, install_root, mode, default=default, prompter=prompter)),
-            (PhaseDef("phase_console", "TC² Console Agent (owner UI)", "W8", None),
+            (PhaseDef("phase_console", "His console", None),
              lambda: run_console_phase(state, install_root, user=getpass.getuser())),
-            (PhaseDef("phase_channels", "Channels (Telegram and others)", "W1.d", None),
+            (PhaseDef("phase_channels", "Channels (Telegram and others)", None),
              lambda: run_channels_phase(install_root, user=getpass.getuser())),
         ]
         return _walk(phases, state)
 
     phases: list[tuple[PhaseDef, Callable[[], list[Result]]]] = [
-        (PhaseDef("phase_2", "Mode + Maker wallet", "W1.b", None),
+        (PhaseDef("phase_2", "Way of birth and your wallet", None),
          lambda: run_mode_phase(state, mode, default=default, prompter=prompter)),
         # Provision the toolchain right after the quick mode/wallet capture and
         # BEFORE venv/binaries/genesis — so a bad wallet fails fast
         # instead of after a multi-minute toolchain install.
-        (PhaseDef("phase_provision", "Toolchain provisioning (Rust · Solana · Anchor · Node)", "RFP-provisioner", None),
+        (PhaseDef("phase_provision", "Tools for Solana", None),
          lambda: run_provision_phase(install_root, mode, pins, resurrect=False,
                                      prompter=prompter, default=default)),
-        (PhaseDef("phase_3", "Venv + Python deps", "W1.b", None),
+        (PhaseDef("phase_3", "His Python packages (this takes the longest)", None),
          lambda: run_venv_phase(install_root, minimal=minimal)),
-        (PhaseDef("phase_services", "Research services (SearXNG + OCR)", "RFP-provisioner", None),
+        (PhaseDef("phase_services", "Search service and reading of documents", None),
          lambda: run_services_phase(install_root, minimal=minimal)),
-        (PhaseDef("phase_bin", "Rust daemon binaries", "W1.b", None),
+        (PhaseDef("phase_bin", "His Rust programs", None),
          lambda: run_binaries_phase(install_root, tag=tag or "main", build_rust=build_rust)),
-        (PhaseDef("phase_cfg", "Seed config.toml + chat auth key + per-mode network", "W1.f", None),
+        (PhaseDef("phase_cfg", "His settings", None),
          lambda: run_config_seed_phase(install_root, mode, state)),
-        (PhaseDef("phase_backup", "Sovereign backup posture (encryption + config-in-backup)", "W1.5/§24.4.B", None),
+        (PhaseDef("phase_backup", "Permanent backups and their encryption", None),
          lambda: run_backup_config_phase(install_root, mode, prompter=prompter, default=default)),
-        (PhaseDef("phase_4", "Inference autodetect", "W1.c", None),
+        (PhaseDef("phase_4", "Language model", None),
          lambda: run_inference_phase(default=default, install_root=install_root, prompter=prompter,
                                      provider=inference_provider, key=inference_key)),
-        (PhaseDef("phase_5", "Comms (Telegram)", "W1.d", None),
+        (PhaseDef("phase_5", "Telegram", None),
          lambda: run_comms_phase(install_root=install_root, default=default, prompter=prompter)),
-        (PhaseDef("phase_identity", "Genesis identity (name · Maker · directives)", "W1.f", None),
+        (PhaseDef("phase_identity", "His name, his maker, his directives", None),
          lambda: run_genesis_inputs_phase(install_root, mode, state,
                                           prompter=prompter, default=default,
                                           directives_file=directives_file)),
-        (PhaseDef("phase_6", "Genesis ceremony", "W1.b", None),
+        (PhaseDef("phase_6", "Birth", None),
          lambda: ([Result("genesis", "warn", "--skip-genesis requested.")] if skip_genesis
                   else run_genesis_phase(install_root, mode, venv_python=venv_python(install_root),
                                          simulate=simulate))),
-        (PhaseDef("phase_7", "Systemd install + first start + health", "W1.e", None),
+        (PhaseDef("phase_7", "Service, first start, health", None),
          lambda: run_systemd_phase(state, install_root, mode, default=default, prompter=prompter)),
-        (PhaseDef("phase_console", "TC² Console Agent (owner UI — the sole shipped front-end)", "W8", None),
+        (PhaseDef("phase_console", "His console", None),
          lambda: run_console_phase(state, install_root, user=getpass.getuser())),
-        (PhaseDef("phase_channels", "Channels (Telegram and others)", "W1.d", None),
+        (PhaseDef("phase_channels", "Channels (Telegram and others)", None),
          lambda: run_channels_phase(install_root, user=getpass.getuser())),
     ]
     if simulate:
         phases = [p for p in phases if p[0].id not in ("phase_7", "phase_console", "phase_channels")]
         phases.append(
-            (PhaseDef("phase_simready", "Mainnet-readiness summary", "RFP §8/G7", None),
+            (PhaseDef("phase_simready", "Rehearsal: result", None),
              lambda: [Result("readiness", "ok",
                              "Mainnet-readiness SIMULATION complete — toolchain, venv, binaries, "
                              "config + the full genesis ceremony all exercised; 0 SOL spent, "
@@ -383,7 +382,7 @@ def _walk(phases: list[tuple[PhaseDef, Callable[[], list[Result]]]], state: dict
         if install_state.phase_done(state, phase.id):
             cprint(f"  ✓ {phase.title} (already complete — resume)", role="success")
             continue
-        section(f"{phase.title}  [{phase.sub_phase}]")
+        section(phase.title)
         results = run()
         fails = render(results)
         if fails:
@@ -391,13 +390,6 @@ def _walk(phases: list[tuple[PhaseDef, Callable[[], list[Result]]]], state: dict
             cprint(f"\nPhase '{phase.title}' FAILED — fix the issues above and re-run.",
                    role="error", bold=True)
             return 1
-        # Phases owned by un-shipped sub-phases emit a single 'warn' Result
-        # mark them 'skipped' so they re-run when their owning sub-phase ships.
-        if any(r.severity == "warn" and "not yet implemented" in r.detail for r in results):
-            install_state.mark_phase(state, phase.id, "skipped", action=phase.title)
-            cprint(f"  ⤳ {phase.title} skipped (owned by {phase.sub_phase}).",
-                   role="warning")
-            continue
         install_state.mark_phase(state, phase.id, "done", action=phase.title)
         cprint(f"  ✓ {phase.title} complete.", role="success")
 

@@ -1,6 +1,6 @@
 [project]
 name = "titan-hcl"
-version = "2.0.0a1"
+version = "0.1.0"
 description = "Titan Memory Architecture: Sovereign AI with Graph Memory, On-Chain Identity, and Offline RL for OpenClaw Agents"
 requires-python = ">=3.11"
 license = {text = "MIT"}

@@ -238,7 +238,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="setup_titan",
-        description="Stand up a sovereign Titan on your own infra..",
+        description="Bring a Titan into being on your own machine, and look after him. The pages in docs/ explain everything.",
     )
     p.add_argument("--version", action="version", version=f"setup_titan {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -337,7 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--manifest", default=None,
                     help="LEGACY/DEBUG ONLY: an off-site UnifiedManifest JSON. Omit "
                          "it — the sovereign v=3 chain restore needs no manifest.")
-    pr.add_argument("--titan-id", default=None, help="Titan id (default: from record, else T1).")
+    pr.add_argument("--titan-id", default=None, help="Titan id (default: the one in his record).")
     pr.add_argument("--rpc-url", default=None,
                     help="Mainnet RPC for the chain walk (default: config/public "
                          "mainnet-beta). Prompted if omitted.")

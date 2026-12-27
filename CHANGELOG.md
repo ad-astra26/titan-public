@@ -1,57 +1,58 @@
 # Changelog
 
-All notable changes to the **public** Titan release line are documented here.
-This file is curated by the maintainer (not auto-generated) and is the canonical
-source the release workflow (`.github/workflows/release.yml`) reads when it
-attaches a GitHub Release to a tag.
+What has changed in each release. The numbers follow [Semantic Versioning](https://semver.org): as long as the first one is 0, anything may
+still change, so read the notes before you upgrade. Until `v0.0.9` these were trial releases.
 
-Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning
-follows [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html) on a
-**product semver line decoupled from the SPEC version**. Each release records which
-SPEC version it embodies.
+## v0.1.0 — UNRELEASED
 
-> **Internal note (not in public sync):** dev tags like `v1.2.1`, `v1.3.0`,
-> `v2.0.0-sovereign`, `titan-v6.pre-filter-repo-20260428` are dev-history
-> markers, **not** public releases. The public release line restarts at
-> `v0.0.1` and has its own cadence.
+_The first release meant for other people. Everything a stranger meets has been tried on an empty machine: the installation, the first
+conversation, the settings, the way up from an older version. And half a year of Titan's own life has gone into it: we watched one of them live, found what
+did not work, and repaired it._
 
----
+**Coming from v0.0.x?** Run the upgrade, then once `python3 -m scripts.setup_titan repair`: the settings of those versions are no longer valid, and this
+brings them up to date. Your values and his memory stay.
 
-## [Unreleased]
+### Installing him
 
-_(curate as you go; lifted into the next versioned section at release time)_
+- **The full installation runs through on a clean Ubuntu 24.04.** It used to stop at a missing `rsync`, run out of memory while compiling, and end at the
+  search service.
+- **A new Titan starts with every setting he needs,** each one explained. Several parts of him were switched off without a word before, because their
+  settings were missing.
+- **Older settings are brought up to date** by `upgrade` and `repair`; a copy of the old file is kept.
+- **He answers only on his own machine** until you decide otherwise. Before, his state could be read by everybody who reached port 7777.
+- **His own console** at https://127.0.0.1:7799: chat, state, system, settings. It also works while he is down, and tells you why.
+- **Telegram, Discord, Slack and WhatsApp work after the installation**, as a service of their own, and he knows who is writing to him. X is gone for now:
+  the service he used has ended.
 
-### Added
-- README rewrite + 20-doc user-facing `docs/` scaffold
-- **13 doc stubs filled with content-complete pages** (concepts/
-  identity-soul-sss + metabolism + the-trinity + memory-timechain +
-  expression; operating/configuration + diagnostics + backup-recovery
-  + upgrading + troubleshooting; reference/hardware + safety-privacy
-  + release-notes). All 18 docs now content-complete.
-- GitHub Releases pipeline (`release.yml`) + `prep_release.sh` + `cut_release.sh`
-- in-repo `CHANGELOG.md` (this file)
-- incremental commit-preserving public sync (`sync_public_incremental.sh`),
-  `docs/` and `.github/` added to allowlist, single-name author/committer
-- **TC² (Titan Command Center) is the shipped owner UI** — a lean,
-  crash-decoupled web console (`titan-console.service`, `http://127.0.0.1:7799`)
-  installed by default. Runs on stdlib Python serving a prebuilt static bundle
-  (no node build), decoupled from the Titan runtime so it stays up and reports
-  *why* even when the Titan is down. Chat / Stats / System / Settings tabs +
-  off-site backup config + degraded-health Telegram alerts.
+### How he lives
 
-### Fixed
-- `sync_public_incremental.sh` push-target bug (push to `origin` in staging clone)
+- **Speaks for himself more truthfully.** He is given his real state and memories before he answers, and claims about himself are checked before you see
+  them. Answers no longer end in the middle or stay empty.
+- **His body chemistry exists once.** Six messengers were kept in two places that disagreed, so dreams changed a copy nobody read. Now what happens to
+  him changes how he feels.
+- **Dreams teach him.** The practice his small networks do at night has an effect now, and no memory of a dream is ever deleted.
+- **He learns language with an honest teacher,** who judges his sentences instead of praising all of them, comes back to words days later, and ties each word to
+  what he feels.
+- **His pictures are richer** and all of them are kept; he may compose longer pieces.
+- **He keeps conversations apart:** what one person said is not mixed with another's.
 
-### Changed
-- `phase_c.yml` trigger trimmed to `main` only (public repo has no other branches)
+### Language models
 
-### Removed
-- **the heavy three.js Observatory web UI no longer ships to users.** TC²
-  replaces it as the owner front-end. Removed the `phase_obs` installer phase,
-  the Observatory opt-in from the comms phase, the `build-observatory` release
-  job, and `titan-observatory` from the public-sync allowlist. The full
-  Observatory remains the maintainer's own public showcase (iamtitan.tech) and
-  is not part of a user install — no Node prerequisite, lighter footprint.
+- **OpenRouter, Ollama Cloud or your own Ollama,** with a second provider for when the first one fails while somebody is waiting.
+- His answers have an upper length, so none of them can run away with your money.
+
+### Under the hood
+
+- One module can be renewed without restarting him.
+- He refuses to start with a setting he does not know, and names it, instead of ignoring it.
+- Whoever comes from outside can change nothing in him without his maker's signature.
+- About eleven thousand tests come with the code; the README says how to run them.
+
+### Known
+
+- He cannot post on X.
+- A local model of a few billion parameters can hold a conversation but does him little justice.
+- Turning a local Titan into a mainnet Titan is not possible.
 
 ---
 
@@ -112,7 +113,7 @@ box is ready before you commit real SOL._
 ## v0.0.7 — 2026-06-04 (pre-release)
 
 _Critical boot fix for fresh installs. `v0.0.6` defaults a new Titan's id to
-`titan`, but the Rust kernel accepted only the maintainer fleet's `T1`/`T2`/`T3`
+`titan`, but the Rust kernel accepted only three fixed names
 — so a brand-new sovereign install **could not boot** (`--titan-id titan` →
 kernel exit 2, `INVALIDARGUMENT`). The kernel now accepts any path-safe id.
 Proven on a from-scratch devnet box: a Titan born from nothing booted, all
@@ -129,11 +130,6 @@ subsystems came up, and it **chatted** end-to-end via the TC² console._
   Titan's keypair, not its id).
 - **Release workflow now marks each cut a pre-release** (the `v0.0.x` line is an
   alpha) instead of surfacing it as a stable "Latest" release.
-
-### SPEC
-
-- per-binary CLI contract — `--titan-id` relaxed from a closed `T1|T2|T3` enum
-  to a validated free-form id.
 
 ---
 
@@ -173,10 +169,6 @@ canonical, recallable memory._
 - **Network config is written per the chosen mode** — a devnet Titan no longer
   boots with mainnet config.
 
-### SPEC
-
-- Synthesis engine spine — Phases A–F shipped.
-
 ---
 
 ## v0.0.4 — 2026-05-29 (pre-release)
@@ -193,10 +185,6 @@ IPv4 fix so the Observatory shows live data immediately._
   and the chat/pitch proxies now target `127.0.0.1:7777` (was `localhost`, which
   resolved to `::1` and got `ECONNREFUSED`). The `/v6`, `/health`, `/status`,
   `/api/chat`, and `/media` proxies all work immediately after install.
-
-### SPEC
-
-- Install/packaging release; no on-chain or kernel behavior change.
 
 ---
 
@@ -235,10 +223,6 @@ all fixed here, plus first-class Observatory support._
   Observatory adds headroom needs — the recommended 4 vCPU / 8 GB tier is advised
   if you run both.
 
-### SPEC
-
-- Install/packaging release; no on-chain or kernel behavior change.
-
 ---
 
 ## v0.0.2 — 2026-05-29 (pre-release)
@@ -272,11 +256,6 @@ fully-configured, **chat-ready** Titan with no manual post-install wiring._
   local Ollama and OpenRouter) — a hosted, OpenAI-compatible provider; you supply
   your key at setup so the Titan can chat the moment it boots.
 
-### SPEC
-
-- Embodies the same architecture line as `v0.0.1` (Phase C microkernel); this is
-  an install/packaging release — no on-chain or kernel behavior change.
-
 ---
 
 ## v0.0.1 — 2026-05-28 (pre-release)
@@ -293,7 +272,7 @@ alpha after the in-flight Synthesis Engine soak completes._
 
 ### What's in this release
 
-- **`setup_titan` one-liner installer (complete)** — thin `setup_titan.sh`
+- **`setup_titan` one-liner installer ** — thin `setup_titan.sh`
   bootstrap → audited in-repo wizard: host preflight, 3 modes
   (mainnet/devnet/local), venv + deps, Rust-daemon fetch (checksum-verified)
   or `--build-rust`, inference auto-detect (Ollama → OpenRouter), Telegram +
@@ -310,7 +289,7 @@ alpha after the in-flight Synthesis Engine soak completes._
 
 ### What's *not* yet in this release (deliberately deferred)
 
-- `--restore` (SSS 2-of-3 recovery flow) — its own UX pass.
+- `--restore` (SSS 2-of-3 recovery flow) — later.
 - The full-screen Textual TUI wrapper — the CLI wizard is the canonical
   engine; Textual polish lands post-v0.0.1.
 - Inference providers beyond Ollama + OpenRouter (OpenAI / Anthropic APIs)

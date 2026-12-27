@@ -76,7 +76,7 @@ def ensure_bundle(install_root: Path) -> Result:
         return Result("console", "warn", "SPA bundle missing and npm not installed",
                       "The agent runs fine (JSON/ops routes work); for the web UI, "
                       "install Node and run `npm ci && npm run build` in titan-console/.")
-    cprint("  Building TC² SPA bundle (one-time, node present)…", role="text_strong")
+    cprint("  Building the console's pages (once)…", role="text_strong")
     for cmd in (["npm", "ci", "--no-audit", "--no-fund"], ["npm", "run", "build"]):
         if subprocess.run(cmd, cwd=spa).returncode != 0:
             return Result("console", "warn", f"`{' '.join(cmd)}` failed in titan-console/",
@@ -182,7 +182,7 @@ def run_console_phase(state: dict, install_root: Path, *, user: str,
     # (A full LLM round-trip needs inference configured + the Titan running.)
     if _titan_api_ok(api_base):
         results.append(Result("console_chat", "ok",
-                              "chat backend reachable — TC² can talk to your Titan"))
+                              "chat backend reachable — the console can talk to your Titan"))
     else:
         results.append(Result("console_chat", "warn",
                               f"Titan API ({api_base}) not answering yet — chat works once the Titan is up",
@@ -190,7 +190,7 @@ def run_console_phase(state: dict, install_root: Path, *, user: str,
 
     # Final guidance — where the user goes next to meet their Titan.
     cprint("", role="text")
-    cprint("  ✔ Your Titan's Console (TC²) is ready.", role="success", bold=True)
+    cprint("  ✔ Your Titan's console is ready.", role="success", bold=True)
     cprint(f"     Open it →  https://{display_host}:{port}  (self-signed — your browser will ask once)",
            role="text_strong")
     cprint("     Chat with your Titan there, and watch its identity, memory, and",
@@ -201,11 +201,11 @@ def run_console_phase(state: dict, install_root: Path, *, user: str,
         net_ip = _primary_ip()
         reach = f"https://{net_ip}:{port}" if net_ip else f"https://<this-VPS-IP>:{port}"
         cprint("", role="text")
-        cprint(f"     📱 To pair the mobile app, reach TC² over the network at  {reach}",
+        cprint(f"     📱 To pair the mobile app, open the console over the network at  {reach}",
                role="text_strong")
         cprint(f"        (open :{port} in your firewall / cloud security-group; the channel is",
                role="text_muted")
-        cprint("         pinned TLS and every remote request needs your device key — AD-5.)",
+        cprint("         pinned TLS and every remote request needs your device key.)",
                role="text_muted")
     return results
 
