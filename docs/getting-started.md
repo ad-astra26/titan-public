@@ -101,7 +101,16 @@ a paired device's signature or the token from `~/.titan/console_token`. His API,
 
 ## How long it takes
 
-INSTALL_TIME_TABLE
+Measured on an empty Ubuntu 24.04 with 4 processors and 8 GB, from the one command until he was awake and could talk: **11 minutes**.
+
+| | |
+|---|---|
+| Ubuntu's own packages | 1 minute |
+| His Python packages; one of them is compiled on your machine | 7 minutes |
+| The search service | half a minute |
+| His birth, and his first waking | just under 3 minutes |
+
+That was a busy machine with a fast connection. A slower connection adds the most: well over 1 GB is fetched. A later start takes one to two minutes.
 
 ## Next
 

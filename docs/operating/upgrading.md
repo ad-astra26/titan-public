@@ -43,4 +43,13 @@ python3 -m scripts.setup_titan upgrade --tag v0.1.0 --build-rust
 
 You need [Rust](https://rustup.rs) with the target `x86_64-unknown-linux-musl`.
 
+## Take him off the machine
+
+```bash
+python3 -m scripts.setup_titan uninstall
+```
+
+His services and his search service go; his memory, his key and your settings stay. The command you installed him with brings the same Titan back in
+about two minutes. `uninstall --purge` deletes him for good and asks for his name first.
+
 [Releases](../reference/release-notes.md) · [Backup and recovery](backup-recovery.md) · [Troubleshooting](troubleshooting.md)

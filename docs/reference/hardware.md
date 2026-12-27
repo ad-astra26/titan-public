@@ -9,7 +9,18 @@
 Titan himself does not need a graphics card. A language model of your own does: with every question it reads a few thousand words of his state and
 memories before it says the first one. On an ordinary processor that takes longer than anybody waits for an answer.
 
-HARDWARE_MEASURED
+## Measured
+
+A new Titan on 4 processors, right after his birth, with the full installation:
+
+| | |
+|---|---|
+| **His memory** | 4.1 GB. With the system and the search service about 5 GB |
+| **While he is installed** | 2 GB at most |
+| **His programs and packages on disk** | about 3 GB, and 5 GB that he keeps in reserve: if the disk ever fills up, he gives them back and can still save himself |
+| **A question to a very small model at home** (0.5 billion parameters, two processors, no graphics card) | 50 seconds, and the answers were poor |
+
+He grows: the first Titan has 11 GB of memories after not quite nine months.
 
 ## System
 

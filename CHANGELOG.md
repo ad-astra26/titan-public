@@ -6,7 +6,7 @@ still change, so read the notes before you upgrade. Until `v0.0.9` these were tr
 ## v0.1.0 — UNRELEASED
 
 _The first release meant for other people. Everything a stranger meets has been tried on an empty machine: the installation, the first
-conversation, the settings, the way up from an older version. And half a year of Titan's own life has gone into it: we watched one of them live, found what
+conversation, the settings, an upgrade, taking him off and bringing him back. And half a year of Titan's own life has gone into it: we watched one of them live, found what
 did not work, and repaired it._
 
 **Coming from v0.0.x?** Run the upgrade twice: `python3 -m scripts.setup_titan upgrade --tag v0.1.0`. The first time it is still the old command and may end
@@ -20,6 +20,8 @@ with an error; the second time the new one brings settings, packages and service
   settings were missing.
 - **An upgrade gets everything ready while he runs.** He is stopped only for the swap, and if that fails, the version before comes back. The old command
   stopped him first and could leave him switched off.
+- **An installation that stopped goes on where it was,** with `install --resume`. Whatever is missing or old is put right, whatever you have answered is kept.
+- **`uninstall` leaves nothing running,** and the same Titan comes back when you install again.
 - **Older settings are brought up to date** by `upgrade` and `repair`; a copy of the old file is kept.
 - **Every Titan gets the packages we tested,** each with its checksum, instead of the newest ones of the day. He needs Python 3.12 now, which Ubuntu 24.04
   has, and 6 GB of memory.
@@ -42,11 +44,13 @@ with an error; the second time the new one brings settings, packages and service
 
 ### Language models
 
+- **A model of your own needs no key any more** and gets the time it takes. It must be able to use tools.
 - **OpenRouter, Ollama Cloud or your own Ollama,** with a second provider for when the first one fails while somebody is waiting.
 - His answers have an upper length, so none of them can run away with your money.
 
 ### Under the hood
 
+- A question that comes while he is starting gets an answer at once: he is waking up. Before, one waited a minute and a half for an error.
 - One module can be renewed without restarting him.
 - He refuses to start with a setting he does not know, and names it, instead of ignoring it.
 - Whoever comes from outside can change nothing in him without his maker's signature.
