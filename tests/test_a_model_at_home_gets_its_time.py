@@ -154,3 +154,19 @@ def test_the_api_says_how_long_it_waits():
             pass
     asyncio.run(ask())
     assert [p["timeout"] for p in sent] == [0.05, 0.05]
+
+
+@pytest.mark.parametrize("model, effort", [("qwen3:1.7b", "none"), ("gpt-oss:20b", "low")])
+def test_a_model_at_home_answers_instead_of_thinking_aloud(model, effort):
+    """A model that cannot think takes the word too. gpt-oss cannot do without. Both ways he asks: his voice and his
+    own work.
+    """
+    from titan_hcl.inference.ollama_cloud import OllamaCloudProvider
+    cfg = {"ollama_cloud_base_url": "http://localhost:11434/v1", "ollama_cloud_light_model": model, "ollama_cloud_heavy_model": model, "ollama_cloud_chat_model": model}
+    line = L.lines(cfg, "ollama_cloud", model)[0]
+    assert line.body(model) == {"reasoning_effort": effort}
+    voice = OllamaCloudProvider(cfg).get_agno_model()
+    sent = voice._on(voice.lines[0], True).get_request_params()
+    assert sent["extra_body"]["reasoning_effort"] == effort and "reasoning_effort" not in sent
+    cloud = L.lines({**cfg, "ollama_cloud_base_url": "https://ollama.com/v1"}, "ollama_cloud", model)[0]
+    assert cloud.body(model) == {}

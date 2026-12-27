@@ -54,6 +54,15 @@ ollama_cloud_light_model = "qwen3:8b"
 ```
 
 Whatever model his code asks for, a line to your own machine answers with one of these two. He waits up to 80 seconds for it.
+He asks it not to think aloud first: a small model would spend its whole answer on that.
+
+Without a graphics card the model needs its place in the memory beside him: about 5 GB for him and the system, and a third more than the model's file. If
+they do not fit, the whole machine becomes slow. On processors that other programs use as well, a model with fewer threads is faster:
+
+```bash
+printf 'FROM qwen3:1.7b\nPARAMETER num_thread 2\n' > Modelfile
+ollama create calm -f Modelfile                    # then use the name "calm" in the settings above
+```
 
 Models disappear from the clouds. If he suddenly cannot answer, look first whether his model still exists: `ollama list` at home, or the
 provider's list.

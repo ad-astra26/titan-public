@@ -107,10 +107,13 @@ class Line:
 
     def body(self, model: str) -> dict[str, Any]:
         """What this line wants beside the common fields. `model` is its own name for it."""
+        gpt_oss = model.rsplit("/", 1)[-1].startswith("gpt-oss")          # it cannot do without thinking
+        if self.at_home:
+            return {"reasoning_effort": "low" if gpt_oss else "none"}
         if not self.extra:
             return {}
         routing = {**self.extra["provider"], **({"max_price": _AT_MOST[model]} if model in _AT_MOST else {})}
-        return {**self.extra, "provider": routing, "reasoning": {"effort": "low"} if model.rsplit("/", 1)[-1].startswith("gpt-oss") else {"enabled": False}}
+        return {**self.extra, "provider": routing, "reasoning": {"effort": "low"} if gpt_oss else {"enabled": False}}
 
     @property
     def resting(self) -> bool:

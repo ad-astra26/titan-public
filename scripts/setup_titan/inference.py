@@ -36,13 +36,34 @@ def ollama_alive(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> boo
 
 def ollama_models(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> list[str]:
     """Model names a local Ollama has pulled (GET /api/tags → models[].name)."""
+    return [m["name"] for m in _ollama_tags(host, timeout_s)]
+
+
+def _ollama_tags(host: str = OLLAMA_DEFAULT_HOST, timeout_s: float = 2.0) -> list[dict]:
     import json
     try:
         with urllib.request.urlopen(f"{host}/api/tags", timeout=timeout_s) as r:
-            data = json.loads(r.read().decode())
-        return [m["name"] for m in data.get("models", []) if m.get("name")]
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError):
+            return [m for m in json.loads(r.read().decode()).get("models") or [] if m.get("name")]
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return []
+
+
+def _room_for_both(model: str) -> list[Result]:
+    """Titan and a model that does not fit beside him: both then read from the disk without end and the whole machine
+    stands still. On a graphics card it takes nothing of this.
+    """
+    if any(Path(d).exists() for d in ("/dev/nvidia0", "/dev/kfd")):
+        return []
+    size = next((m.get("size") or 0 for m in _ollama_tags() if m["name"] == model), 0) / 1024 ** 3
+    try:
+        has = int(next(ln for ln in Path("/proc/meminfo").read_text().splitlines() if ln.startswith("MemTotal")).split()[1]) / 1024 ** 2
+    except (OSError, StopIteration, ValueError):
+        return []
+    needs = 5 + 1.4 * size
+    if not size or has >= needs:
+        return []
+    return [Result("ollama_memory", "warn", f"Titan and {model} together need about {needs:.0f} GB of memory; this machine has {has:.0f}. It would become very slow.",
+                   "Use a smaller model, a machine with more memory, or a provider: python3 -m scripts.setup_titan config")]
 
 
 # ── secrets.toml: section-aware upsert + read ───────────────────────────────
@@ -183,6 +204,8 @@ def _wire_local_ollama(install_root: Path) -> list[Result]:
                           "no local Ollama models found (GET /api/tags empty)",
                           "Pull one first, e.g. `ollama pull llama3.1`, then re-run "
                           "`setup_titan config --set inference.ollama_cloud_light_model=<model>`."))
+    else:
+        res += _room_for_both(models[0])
     if misses:
         res.append(Result("inference_cfg", "warn", f"could not set in config.toml: {', '.join(misses)}",
                           "These keys may be absent in this config version; set them via `setup_titan config`."))
