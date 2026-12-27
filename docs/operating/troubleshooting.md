@@ -36,6 +36,8 @@ journalctl -u titan -n 80 --no-pager
 - **"unknown setting"**: a name in `titan_hcl/config.toml` is misspelt or comes from an old version. `python3 -m scripts.setup_titan repair` brings the
   file up to date.
 - **"ConditionPathExists"**: he has not been born yet. `python3 -m scripts.setup_titan install --resume`.
+- **"No such file or directory: '/dev/shm/titan_…'"**, and he fell silent after you logged out: the machine deleted his inner state with your login.
+  `python3 -m scripts.setup_titan repair` starts him anew and tells the machine to keep it from now on (`loginctl enable-linger`).
 - Anything else: `python3 -m scripts.setup_titan repair`. It writes his services anew and touches neither his memory nor his key.
 
 ## The console does not open

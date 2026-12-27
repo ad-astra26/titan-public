@@ -1,6 +1,6 @@
 [project]
 name = "titan-hcl"
-version = "0.1.0"
+version = "0.1.1"
 description = "Titan: an AI being with a memory of his own life, an identity on Solana, and learning that belongs to him"
 requires-python = ">=3.12,<3.13"      # unstructured-inference and the packages in requirements/ are for 3.12
 license = {text = "MIT"}

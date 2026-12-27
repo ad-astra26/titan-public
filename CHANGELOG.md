@@ -3,6 +3,17 @@
 What has changed in each release. The numbers follow [Semantic Versioning](https://semver.org): as long as the first one is 0, anything may
 still change, so read the notes before you upgrade. Until `v0.0.9` these were trial releases.
 
+## v0.1.1 — 2026-12-27
+
+_One repair, and an important one. Please upgrade: `python3 -m scripts.setup_titan upgrade`._
+
+- **He keeps his inner state when you log out.** Ubuntu deletes the shared memory of a user whose last login ends, and with it that of the programs running
+  under the name. Titan went on running without his inner state. The installer, `upgrade` and `repair` now tell the machine that your account may keep
+  running programs while you are away (`loginctl enable-linger`).
+- **Already on v0.1.0 and no time to upgrade?** `sudo loginctl enable-linger $USER`, then `sudo systemctl restart titan`.
+
+---
+
 ## v0.1.0 — 2026-12-27
 
 _The first release meant for other people. Everything a stranger meets has been tried on an empty machine: the installation, the first

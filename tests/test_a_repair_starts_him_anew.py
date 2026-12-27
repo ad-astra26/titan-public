@@ -62,3 +62,24 @@ def test_after_an_uninstall_a_repair_brings_back_his_console_too(machine):
     _tmp, asked = machine                         # an uninstall removed the unit file
     assert manage.run_repair() == 0
     assert f"systemctl restart {console.UNIT_NAME}" in asked
+
+
+def test_he_keeps_his_inner_state_when_his_owner_logs_out(machine):
+    """Ubuntu deletes the shared memory of a user who logs out, that of their services too, unless the account may go
+    on without a login. Seen in the trial of: Titan ran on without his inner state. Installation, repair and
+    upgrade all go this way.
+    """
+    _tmp, asked = machine
+    assert manage.run_repair() == 0
+    keep = f"loginctl enable-linger {systemd_runner.getpass.getuser()}"
+    assert keep in asked, asked
+    assert asked.index(keep) < asked.index("systemctl restart titan.service")
+
+
+def test_a_machine_that_cannot_promise_it_says_so_and_he_still_starts(machine, monkeypatch):
+    _tmp, asked = machine
+    was = systemd_runner._sudo
+    monkeypatch.setattr(systemd_runner, "_sudo", lambda cmd, *, explain: subprocess.CompletedProcess(cmd, 1) if cmd[0] == "loginctl" else was(cmd, explain=explain))
+    done = systemd_runner.run_systemd_phase({}, manage.resolve_install_root(), manage.Mode.LOCAL, default=True)
+    assert "systemctl restart titan.service" in asked
+    assert [r.severity for r in done if r.name == "logout"] == ["warn"]

@@ -181,6 +181,17 @@ def first_start_result(port: int) -> Result:
     return Result("health", "ok", f"he is awake and can talk (:{port})")
 
 
+def stay_after_logout(user: str) -> list[Result]:
+    """systemd-logind deletes the shared memory of a user whose last login ends (RemoveIPC, on by default), also that
+    of services running under the name. His inner state lives there. An account that may go on without a login
+    (linger) is spared.
+    """
+    if _sudo(["loginctl", "enable-linger", user], explain="keep his inner state when you log out of this machine").returncode == 0:
+        return []
+    return [Result("logout", "warn", "this machine could not promise to keep his inner state when you log out",
+                   f"Try: sudo loginctl enable-linger {user}. A machine without systemd-logind does not need it.")]
+
+
 
 
 def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
@@ -222,6 +233,8 @@ def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
     unit_text = render_unit(install_root=install_root, titan_id=titan_id, user=user)
     cprint(f"  Installing {UNIT_NAME} (Titan {titan_id}, user {user}) → {UNIT_DEST}",
            role="text_strong")
+
+    results += stay_after_logout(user)
 
     # Write to a user-owned temp first, then sudo-install (avoids a root-owned
     # tee heredoc; keeps the privileged surface to cp + chmod + systemctl).

@@ -253,6 +253,8 @@ def run_uninstall(*, purge: bool, assume_yes: bool = False) -> int:
         _sudo(["rm", "-f", str(dest)], explain=f"remove the unit file {dest}")
     _sudo(["systemctl", "daemon-reload"], explain="reload systemd after removing the unit")
 
+    cprint(f"  Your account may still run programs while you are not logged in; he needed that. To end it: sudo loginctl disable-linger {getpass.getuser()}", role="text_muted")
+
     # 2. runtime cleanup (shm, sockets, pid) via the generic cleanup script
     cs = cleanup_script(root)
     if cs.exists():
