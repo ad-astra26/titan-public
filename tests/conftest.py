@@ -494,6 +494,56 @@ def _no_test_signals_a_stranger():
                     "number above any pid_max.", pytrace=False)
 
 
+_LOOKING = {"systemctl": {"is-active", "is-enabled", "is-failed", "is-system-running", "show", "status", "cat", "list-units", "list-unit-files", "list-timers", "--version"},
+            "docker": {"ps", "inspect", "images", "info", "version", "logs", "--version"}}
+_sudo_dir = _tempfile.mkdtemp(prefix="titan_tests_no_sudo_")
+_sudo_asked = os.path.join(_sudo_dir, "asked")
+with open(os.path.join(_sudo_dir, "sudo"), "w") as _f:
+    _f.write(f'#!/bin/sh\necho "sudo $*" >> "{_sudo_asked}"\necho "a test may not change this machine" >&2\nexit 97\n')
+os.chmod(os.path.join(_sudo_dir, "sudo"), 0o755)
+os.environ["PATH"] = _sudo_dir + os.pathsep + os.environ.get("PATH", "")
+_atexit.register(_shutil.rmtree, _sudo_dir, True)
+_which, _exists, _open, _remove = _shutil.which, os.path.exists, open, os.remove     # bound now: tests patch these
+_machine_refusals = None         # the running test's refused commands; None between tests
+
+
+def _changes_the_machine(command) -> bool:
+    words = [_fsdecode(w) for w in command] if isinstance(command, (list, tuple)) else []
+    if not words:
+        return False
+    name = os.path.basename(words[0])
+    if name == "sudo":
+        return _which(words[0]) in (None, "/usr/bin/sudo", os.path.join(_sudo_dir, "sudo"))       # not a stand-in of the test's own
+    verb = next((w for w in words[1:] if not w.startswith("-") or w == "--version"), "")
+    return name in _LOOKING and verb not in _LOOKING[name] and _which(words[0]) in (f"/usr/bin/{name}", f"/bin/{name}")
+
+
+def _machine_audit(event, args):
+    if event == "subprocess.Popen" and _changes_the_machine(args[1]):
+        said = " ".join(_fsdecode(w) for w in args[1])
+        if _machine_refusals is not None:
+            _machine_refusals.append(said)
+        raise PermissionError(f"a test process wanted to change this machine: {said} (refused)")
+
+
+sys.addaudithook(_machine_audit)
+
+
+@pytest.fixture(autouse=True)
+def _no_test_changes_this_machine():
+    global _machine_refusals
+    _machine_refusals = refused = []
+    yield
+    _machine_refusals = None
+    if _exists(_sudo_asked):
+        with _open(_sudo_asked) as f:
+            refused += f.read().splitlines()
+        _remove(_sudo_asked)
+    if refused:
+        pytest.fail("this test would have changed this machine (refused): " + "; ".join(sorted(set(refused))[:6]) + ". Replace the function that gives the "
+                    "command; for a child process put a stand-in for `sudo` first in its PATH.", pytrace=False)
+
+
 _CONFIG_FILE = os.path.join(_REPO_ROOT, "titan_hcl", "config.toml")
 _stat = os.stat          # bound at import, like `_scandir`: tests patch `os` functions globally
 

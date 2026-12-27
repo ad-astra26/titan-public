@@ -26,6 +26,8 @@ def titan(tmp_path, monkeypatch):
     origin, root, did = tmp_path / "origin", tmp_path / "titan", tmp_path / "did"
     did.write_text("")
     (origin / "scripts" / "setup_titan").mkdir(parents=True)
+    for package in ("scripts", "scripts/setup_titan"):           # as his are: without it Python looks on, and finds the real installer
+        (origin / package / "__init__.py").write_text("")
     (origin / "requirements").mkdir()
     (origin / ".gitignore").write_text("test_env/\nbin/\n__pycache__/\n")
     git(tmp_path, "init", "-q", str(origin))
