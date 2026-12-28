@@ -114,10 +114,14 @@ def phase_1_identity(args, install_root: str) -> tuple:
             titan_pubkey = record.get("titan_pubkey") or None
         nft_address = (record.get("nft_address")
                        or record.get("genesis_nft_address") or None)
-        shard2_hex = record.get("shard2_hex", "")
-        if shard2_hex and len(shards) < 2:
-            shards.append(bytes.fromhex(shard2_hex))
-            print("  Shard 2 recovered from local genesis record (disk-alive).")
+
+    if len(shards) < 2:
+        from titan_hcl.utils.own_key_part import load_part, move_out_of_record
+        move_out_of_record(os.path.join(install_root, "data"))
+        own = load_part(os.path.join(install_root, "data"))
+        if own:
+            shards.append(own)
+            print("  Shard 2 recovered from his own locked file (disk-alive).")
 
     if not titan_pubkey:
         print("\n  *** No Titan address available. ***")
@@ -164,7 +168,7 @@ def phase_1_identity(args, install_root: str) -> tuple:
         print(f"\n  *** RESURRECTION FAILED: only {len(shards)} shard(s). ***")
         print("  Need ≥2. Fresh box = Shard-1 (--shard1/-file) + --titan-pubkey,")
         print("  with an on-chain Shard-3 memo on that wallet. Disk-alive = local")
-        print("  data/genesis_record.json supplies Shard-2.")
+        print("  data/own_key_part.enc supplies Shard-2.")
         sys.exit(1)
 
     print(f"\n  Reconstructing keypair from {len(shards)} shards...")
@@ -180,6 +184,7 @@ def phase_1_identity(args, install_root: str) -> tuple:
         sys.exit(1)
 
     print(f"  Keypair reconstructed + verified: {recovered_pubkey}")
+    args.a_part = shards[0]     # with the key it gives his own part again (first breath)
     _report_identity(discovery)
     return key_bytes, recovered_pubkey, keypair, titan_id
 
@@ -354,7 +359,7 @@ def _restore_via_manifest(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
 # First Breath — materialize bootable identity + RECOVERY flag
 # ---------------------------------------------------------------------------
 def phase_4_first_breath(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
-                          install_root: str, verify_only: bool):
+                          install_root: str, verify_only: bool, a_part: bytes):
     """Write the kernel-boot identity artifacts and signal RECOVERY mode."""
     print_phase("4", "First Breath (Resurrection Complete)")
 
@@ -377,6 +382,9 @@ def phase_4_first_breath(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
     with open(os.path.join(data_dir, "soul_keypair.enc"), "wb") as f:
         f.write(encrypt_for_machine(key_bytes))
     print("  Hardware-bound keypair written: data/soul_keypair.enc")
+
+    from titan_hcl.utils.own_key_part import part_from, save_part
+    print(f"  His own part of the key, locked for this machine: {save_part(data_dir, part_from(key_bytes, a_part))}")
 
     # 3. RECOVERY flag for the next boot.
     with open(os.path.join(data_dir, "recovery_flag.json"), "w") as f:
@@ -433,7 +441,7 @@ def main():
                              "GenesisNFT identity discovery. Defaults to the "
                              "configured RPC; Shard-3 recovery never needs DAS.")
     parser.add_argument("--shard2-local", action="store_true",
-                        help="Disk-alive recovery using local genesis_record.json.")
+                        help="Disk-alive recovery using his own part on this disk (data/own_key_part.enc).")
     parser.add_argument("--manifest", type=str, default=None,
                         help="LEGACY/DEBUG ONLY: Maker-supplied off-site "
                              "UnifiedManifest JSON. Omit it for the sovereign v=3 "
@@ -473,7 +481,7 @@ def main():
                       network=args.network, verify_zk=args.verify_zk,
                       force=args.force, rpc_url=args.rpc_url)
     phase_4_first_breath(key_bytes, titan_pubkey, titan_id,
-                         install_root=install_root, verify_only=args.verify_only)
+                         install_root=install_root, verify_only=args.verify_only, a_part=args.a_part)
 
 
 if __name__ == "__main__":

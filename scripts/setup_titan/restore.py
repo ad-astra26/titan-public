@@ -103,7 +103,7 @@ def run_restore(
             network=network, verify_zk=verify_zk, force=force, rpc_url=rpc_url)
         res.phase_4_first_breath(
             key_bytes, titan_pubkey, resolved_titan_id,
-            install_root=str(install_root), verify_only=verify_only)
+            install_root=str(install_root), verify_only=verify_only, a_part=args.a_part)
     except SystemExit as e:
         # resurrection phases sys.exit(1) on any hard failure; surface cleanly.
         code = e.code if isinstance(e.code, int) else 1

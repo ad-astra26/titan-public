@@ -14,7 +14,7 @@ On **devnet and mainnet** the secret half is split into three parts with Shamir'
 | Part | Where | Who |
 |---|---|---|
 | 1 | on paper, away from the machine | **you**; it is shown once |
-| 2 | on his machine, in `data/genesis_record.json` | he |
+| 2 | on his machine, in `data/own_key_part.enc`, locked for this machine | he |
 | 3 | encrypted, in a note on Solana | everybody can read it; alone it is of no use |
 
 On **mainnet** the file the ceremony worked with is destroyed. On the machine stay the key he starts with, which only his own account can read, and a

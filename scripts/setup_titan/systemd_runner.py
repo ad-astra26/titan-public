@@ -194,6 +194,21 @@ def stay_after_logout(user: str) -> list[Result]:
 
 
 
+def lock_his_part_away(install_root: Path) -> list[Result]:
+    """A birth record from an earlier version carries his part of the key in clear; his own Python locks it into its
+    own file.
+    """
+    record = install_root / "data" / "genesis_record.json"
+    if not record.exists() or "shard2_hex" not in record.read_text():
+        return []
+    p = subprocess.run([str(install_root / "test_env" / "bin" / "python"), "-m", "titan_hcl.utils.own_key_part", str(record.parent)],
+                       cwd=install_root, capture_output=True, text=True)
+    if p.returncode:
+        return [Result("key_part", "fail", "his part of the key could not be moved out of data/genesis_record.json",
+                       (p.stderr.strip().splitlines() or ["no message"])[-1])]
+    return [Result("key_part", "ok", "his part of the key is now in its own locked file, data/own_key_part.enc")]
+
+
 def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
                       default: bool, prompter=None,
                       api_port: int = DEFAULT_API_PORT) -> list[Result]:
@@ -227,6 +242,10 @@ def run_systemd_phase(state: dict, install_root: Path, mode: Mode, *,
 
     # His settings fit the version that is about to start: the kernel refuses an unknown one.
     results.append(bring_up_to_date(install_root))
+    if results[-1].severity == "fail":
+        return results
+
+    results += lock_his_part_away(install_root)
     if results[-1].severity == "fail":
         return results
 

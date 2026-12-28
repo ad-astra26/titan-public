@@ -376,6 +376,7 @@ def test_run_restore_threads_through_to_resurrection_phases(tmp_path, monkeypatc
         @staticmethod
         def phase_1_identity(args, install_root):
             calls.append(("p1", args.shard1, args.titan_pubkey, install_root))
+            args.a_part = b"\x03" * 65
             return (b"\x01" * 64, "PUBKEY123", None, "T1")
 
         @staticmethod
@@ -385,7 +386,7 @@ def test_run_restore_threads_through_to_resurrection_phases(tmp_path, monkeypatc
 
         @staticmethod
         def phase_4_first_breath(key_bytes, pubkey, titan_id, **kw):
-            calls.append(("p4", pubkey, kw["verify_only"]))
+            calls.append(("p4", pubkey, kw["verify_only"], kw["a_part"]))
 
     monkeypatch.setattr(restore_mod, "_load_resurrection", lambda: _FakeResurrection)
     # The PUBLIC address is supplied (no prompt); legacy --manifest still honoured.
@@ -395,7 +396,7 @@ def test_run_restore_threads_through_to_resurrection_phases(tmp_path, monkeypatc
     assert rc == 0
     assert calls[0] == ("p1", "ABCD", "PUBKEY123", str(tmp_path))
     assert calls[1] == ("p23", "PUBKEY123", "T1", "/tmp/m.json", "mainnet", False)
-    assert calls[2] == ("p4", "PUBKEY123", True)
+    assert calls[2] == ("p4", "PUBKEY123", True, b"\x03" * 65)
 
 
 def test_run_restore_propagates_phase_failure(tmp_path, monkeypatch):

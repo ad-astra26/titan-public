@@ -127,7 +127,7 @@ def test_genesis_record_schema_complete_and_separated():
         network="devnet", shard3_tx="SHARD3sig", genesis_tx="GENESISsig",
         art_tx="ARTsig", vault_pda="VAULTpda", vault_tx="VAULTtx",
         nft_address="NFTaddr", nft_tx="NFTtx", nft_uri="store://x",
-        shard2_hex="aa", shard3_encrypted_hex="bb", constitution_sha="csha",
+        shard3_encrypted_hex="bb", constitution_sha="csha",
         birth_dna_sha="dsha", genesis_art_hash="arthash",
         ceremony_timestamp=123, version="3.0")
     assert set(rec.keys()) == set(gc.GENESIS_RECORD_KEYS)

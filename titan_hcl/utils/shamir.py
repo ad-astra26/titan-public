@@ -152,6 +152,14 @@ def combine_shares(shares: List[bytes]) -> bytes:
     return bytes(secret)
 
 
+def share_at(shares: List[bytes], x: int) -> bytes:
+    """The share number `x` of the same split, from two others (the secret itself counts as share 0)."""
+    a, b = shares
+    if a[0] == b[0] or len(a) != len(b):
+        raise ValueError("two different shares of the same length are needed")
+    return bytes([x]) + bytes(_lagrange_interpolate([(a[0], p), (b[0], q)], at_x=x) for p, q in zip(a[1:], b[1:]))
+
+
 # ---------------------------------------------------------------------------
 # Shard Envelope — Structured shard packaging with metadata
 # ---------------------------------------------------------------------------

@@ -112,11 +112,10 @@ def main(argv: Optional[list] = None) -> int:
             sys.path.append(scripts_dir)  # appended — never ahead of repo root
         import resurrection as _res
         from types import SimpleNamespace
-        key_bytes, titan_pubkey, _kp, titan_id = _res.phase_1_identity(
-            SimpleNamespace(shard1=shard1, shard1_file=None, shard2_local=False,
-                            titan_id=args.titan, titan_pubkey=args.titan_pubkey,
-                            das_rpc_url=args.das_rpc_url),
-            install_root)
+        given = SimpleNamespace(shard1=shard1, shard1_file=None, shard2_local=False,
+                                titan_id=args.titan, titan_pubkey=args.titan_pubkey,
+                                das_rpc_url=args.das_rpc_url)
+        key_bytes, titan_pubkey, _kp, titan_id = _res.phase_1_identity(given, install_root)
     except SystemExit:
         _print("Identity recovery failed (see above).")
         return 1
@@ -159,7 +158,7 @@ def main(argv: Optional[list] = None) -> int:
     try:
         _res.phase_4_first_breath(
             key_bytes, titan_pubkey, titan_id,
-            install_root=install_root, verify_only=args.verify_only)
+            install_root=install_root, verify_only=args.verify_only, a_part=given.a_part)
     except SystemExit:
         _print("Bootable-identity materialization failed (see above).")
         return 1

@@ -583,7 +583,7 @@ GENESIS_RECORD_KEYS = (
     "titan_pubkey", "titan_id", "name", "maker", "network",
     "shard3_tx", "genesis_tx", "art_tx", "vault_pda", "vault_tx",
     "nft_address", "nft_tx", "nft_uri",
-    "shard2_hex", "shard3_encrypted_hex",
+    "shard3_encrypted_hex",
     "constitution_sha", "birth_dna_sha", "genesis_art_hash",
     "ceremony_timestamp", "version",
 )
@@ -728,11 +728,14 @@ def main():
         shard3_tx=shard3_tx, genesis_tx=genesis_tx, art_tx=art_tx,
         vault_pda=vault_pda, vault_tx=vault_tx,
         nft_address=nft_address, nft_tx=nft_tx, nft_uri=nft_uri,
-        shard2_hex=shards[1].hex(), shard3_encrypted_hex=encrypted_shard3.hex(),
+        shard3_encrypted_hex=encrypted_shard3.hex(),
         constitution_sha=inputs["constitution_sha"],
         birth_dna_sha=inputs["birth_dna_sha"], genesis_art_hash=art_hash,
         ceremony_timestamp=int(time.time()), version="3.0")
     save_genesis_record(record)
+    if not simulate:                                # a rehearsal's key is thrown away
+        from titan_hcl.utils.own_key_part import save_part
+        print(f"  His own part of the key, locked for this machine: {save_part('data', shards[1], new_key=True)}")
 
     # ───: Hardware-Bound Encryption ───
     print_phase(9, "Hardware-Bound Encryption")
