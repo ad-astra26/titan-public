@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign with your wallet</title>
+<link rel="icon" href="data:,">
+<style nonce="{{nonce}}">
+  :root { color-scheme: light dark; --ink: #1c2330; --soft: #5a6475; --line: #cdd3dd; --page: #f3f5f8; --sheet: #fff; --go: #24507f; --bad: #a3271c; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #e8ecf3; --soft: #a3adbd; --line: #39424f; --page: #12161d; --sheet: #1a2029; --go: #8fbbe8; --bad: #ff9a8d; } }
+  body { margin: 0; background: var(--page); color: var(--ink); font: 17px/1.55 system-ui, sans-serif; }
+  main { max-width: 42rem; margin: 6vh auto; padding: 2rem; background: var(--sheet); border: 1px solid var(--line); border-radius: 6px; box-sizing: border-box; }
+  h1 { margin: 0 0 .5rem; font-size: 1.7rem; line-height: 1.2; }
+  p { margin: .6rem 0; }
+  dl { margin: 1.5rem 0; }
+  dt { color: var(--soft); font-size: .9rem; }
+  dd { margin: 0 0 .9rem; overflow-wrap: anywhere; }
+  button { display: block; width: 100%; margin: .6rem 0; padding: .8rem 1rem; font: inherit; font-weight: 600; text-align: left; color: var(--ink); background: transparent; border: 2px solid var(--line); border-radius: 6px; cursor: pointer; }
+  button.go { color: var(--sheet); background: var(--go); border-color: var(--go); text-align: center; }
+  button:focus-visible { outline: 3px solid var(--go); outline-offset: 2px; }
+  button:disabled { opacity: .5; cursor: default; }
+  #say { min-height: 1.6em; }
+  #say.bad { color: var(--bad); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title"></h1>
+  <p id="intro">Your wallet signs one transaction. It pays nothing and sends nothing; this machine sends it afterwards.</p>
+  <dl id="shown"></dl>
+  <div id="act"></div>
+  <p id="say" role="status" aria-live="polite"></p>
+</main>
+<script nonce="{{nonce}}">
+"use strict";
+const facts = {{facts}};
+const $ = (id) => document.getElementById(id);
+const say = (text, bad = false) => { $("say").textContent = text; $("say").className = bad ? "bad" : ""; };
+const button = (text, press, go = false) => { const b = document.createElement("button"); b.textContent = text; if (go) b.className = "go"; b.onclick = () => press(b); $("act").append(b); return b; };
+const post = async (what, body) => {
+  const r = await (await fetch(what, { method: "POST", body: JSON.stringify(body ?? {}) })).json();
+  if (r.error) throw new Error(r.error);
+  return r;
+};
+const toText = (bytes) => btoa(String.fromCharCode(...bytes));
+const toBytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+/* 4001: the person said no. Wallets give it as a number or only in words. */
+const why = (e, name) => e?.code === 4001 || /reject|declin|denied|cancel/i.test(e?.message ?? "") ? `You declined it in ${name}. Nothing was signed.` : `${name}: ${e?.message ?? e}`;
+
+$("title").textContent = document.title = facts.title;
+for (const [k, v] of Object.entries({ ...facts.shown, "Your wallet": facts.address, "Network": facts.network })) {
+  const dt = document.createElement("dt"), dd = document.createElement("dd");
+  dt.textContent = k; dd.textContent = v; $("shown").append(dt, dd);
+}
+
+/* The Wallet Standard: a wallet that is there already answers our call, one that starts later calls us. Some need twenty seconds, so we go on listening. */
+const found = new Map();
+let busy = false;
+const register = (...wallets) => {
+  for (const w of wallets) if (w?.features?.["standard:connect"] && w.features["solana:signTransaction"] && !found.has(w.name)) found.set(w.name, w);
+  if (!busy) choose();
+  return () => {};
+};
+const api = Object.freeze({ register });
+function choose() {
+  $("act").replaceChildren();
+  if (found.size) say("");
+  for (const w of found.values()) button(`Connect ${w.name}`, () => connect(w));
+}
+addEventListener("wallet-standard:register-wallet", (e) => e.detail(api));
+dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: api }));
+if (!found.size) say("Looking for your wallet in this browser…");
+setTimeout(() => { if (!found.size) say("No Solana wallet has answered yet. Is its extension switched on in this browser? This page goes on looking.", true); }, 8000);
+
+async function connect(w) {
+  busy = true;
+  document.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  say(`Confirm the connection in ${w.name}.`);
+  let accounts;
+  try {
+    accounts = (await w.features["standard:connect"].connect()).accounts ?? w.accounts;
+  } catch (e) { busy = false; choose(); return say(why(e, w.name), true); }
+  const account = accounts.find((a) => a.address === facts.address);
+  busy = false; choose();
+  if (!account) return say(`${w.name} is open with ${accounts.map((a) => a.address).join(", ") || "no account"}. Choose the account ${facts.address} in the wallet, then connect again.`, true);
+  busy = true;
+  $("act").replaceChildren();
+  say(`${w.name} is connected. When you press the button, confirm in the wallet within a minute.`);
+  button("Sign", (b) => sign(w, account, b), true);
+}
+
+async function sign(w, account, b) {
+  b.disabled = true;
+  try {
+    say("Preparing…");
+    const { transaction } = await post("transaction");
+    say(`Look at it in ${w.name} and confirm.`);
+    let signed;
+    try {
+      [{ signedTransaction: signed }] = await w.features["solana:signTransaction"].signTransaction({ account, transaction: toBytes(transaction), chain: `solana:${facts.network}` });
+    } catch (e) { throw new Error(why(e, w.name)); }
+    await post("signed", { transaction: toText(signed) });
+    watch(b);
+  } catch (e) { say(e.message, true); b.disabled = false; }
+}
+
+async function watch(b) {
+  for (;;) {
+    let s;
+    try { s = await (await fetch("state")).json(); } catch { return say("The program on your machine has ended. Look there for the result.", true); }
+    if (s.again) { say(s.text, true); b.disabled = false; return; }
+    say(s.text);
+    if (s.end) { b.remove(); return; }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+</script>
+</body>
+</html>

@@ -30,7 +30,19 @@ when and why, and is signed by three: his old key, his new key and you. Your sig
 note. Keep that wallet.
 
 You get a new part 1. It opens everything from before too, because the old key is stored, locked with the new one, beside the certificate. When he is brought
-back, any of his addresses will do: the certificates lead to the newest. The command for such a change is not part of a release yet.
+back, any of his addresses will do: the certificates lead to the newest.
+
+Three commands do it, in his folder. Try it on devnet first, with a Titan who was born there:
+
+```bash
+python scripts/continue_titan.py prepare --titan-id luna --network devnet --reason "Why, in one plain sentence. It is public for ever."
+python scripts/continue_titan.py certify --titan-id luna --network devnet      # he is stopped; you sign
+python scripts/continue_titan.py switch  --titan-id luna --network devnet
+```
+
+`prepare` shows your new part once and asks for it back. `certify` opens a page on your own machine, where your wallet signs. It works with wallets that speak
+the Wallet Standard on Solana; OKX Wallet is one of them. The wallet pays nothing and sends nothing. After a break, the same command goes on.
+When he runs on a server, the command also shows how to reach the page from the computer that has your wallet.
 
 ## Keep your part well
 

@@ -29,6 +29,10 @@ class Stop(RuntimeError):
     """Something is not as it must be. Nothing further was done."""
 
 
+class TooLate(Stop):
+    """The transaction was refused because it is too old. It never arrived, so it can be made and signed again."""
+
+
 class Net:
     """Solana and Arweave, for reading and writing."""
 
@@ -41,7 +45,7 @@ class Net:
         try:
             return (await _rpc_post(self.rpc, method, list(params)))["result"]
         except Exception as e:
-            raise Stop(f"Solana did not take it: {e}") from e
+            raise (TooLate if "blockhash not found" in str(e).lower() else Stop)(f"Solana did not take it: {e}") from e
 
     async def is_the_right_network(self) -> bool:
         return await self._ask("getGenesisHash") == FIRST_BLOCK[self.network]
@@ -216,12 +220,14 @@ class Change:
 
     # 2
     async def certify(self, makers_signature) -> str:
-        """`makers_signature(transaction, message to sign) -> 64 bytes`, by the wallet that his birth note names."""
+        """`makers_signature(fresh) -> (transaction, his maker's signature)`: `await fresh()` makes the transaction with
+        every signature but this one. It is good for about a minute, so it is made when the maker is ready, and again
+        when it was too late.
+        """
         from solders.hash import Hash
         from solders.keypair import Keypair
         from solders.message import Message
         from solders.pubkey import Pubkey
-        from solders.signature import Signature
         from solders.transaction import Transaction
         from titan_hcl.utils.solana_client import build_mpl_core_create_v1, build_vault_initialize_instruction, derive_vault_pda
         if not self.state.get("proven"):
@@ -270,15 +276,25 @@ class Change:
         text = C.note(body, s["document"])
         uri = f"https://arweave.net/{s['nft_text']}"
         mint = build_mpl_core_create_v1(nft.pubkey(), new.pubkey(), f"{(s['name'] or 'Titan')[:12]}, continuation no. {s['number']}", uri)
-        h = Hash.from_string(await self.net.blockhash())
-        tx = Transaction.new_unsigned(Message.new_with_blockhash([_memo(text, new.pubkey(), old.pubkey(), maker), mint], new.pubkey(), h))
-        tx.partial_sign([new, old, nft], h)
-        mine = Signature.from_bytes(await makers_signature(tx, bytes(tx.message)))
-        if not mine.verify(maker, bytes(tx.message)):
-            raise Stop(f"that is not a signature of {s['maker']} under this certificate. Nothing was sent")
-        signatures = list(tx.signatures)
-        signatures[[str(k) for k in tx.message.account_keys].index(s["maker"])] = mine
-        await self.net.send(bytes(Transaction.populate(tx.message, signatures)))
+
+        async def fresh() -> Transaction:
+            h = Hash.from_string(await self.net.blockhash())
+            tx = Transaction.new_unsigned(Message.new_with_blockhash([_memo(text, new.pubkey(), old.pubkey(), maker), mint], new.pubkey(), h))
+            tx.partial_sign([new, old, nft], h)
+            return tx
+        for left in reversed(range(10)):
+            tx, mine = await makers_signature(fresh)
+            if not mine.verify(maker, bytes(tx.message)):
+                raise Stop(f"that is not a signature of {s['maker']} under this certificate. Nothing was sent")
+            signatures = list(tx.signatures)
+            signatures[[str(k) for k in tx.message.account_keys].index(s["maker"])] = mine
+            try:
+                await self.net.send(bytes(Transaction.populate(tx.message, signatures)))
+                break
+            except TooLate:
+                if not left:
+                    raise
+                self.say("The signature came more than a minute after the transaction was made, so it does not count. Nothing happened. It is made again: sign once more.")
         self._remember(nft=str(nft.pubkey()))
         for _ in range(10):
             line = await C.line_of(s["old"], self.net.reader)
@@ -357,6 +373,33 @@ def _show_on_a_terminal(part: str) -> None:
     print("\nWith it and the note on the chain he can be brought back when this machine is gone. Nobody can give it to you again.\n")
 
 
+async def certify_with_a_wallet(him: Change, port: int = 8765) -> str:
+    """The maker signs in his browser, on a page that this machine serves to itself."""
+    from titan_hcl.chain.wallet_page import WalletPage
+    s, say = him.state, him.say
+    async with WalletPage(address=s["maker"], network=him.net.network, port=port, title=f"{s['name'] or 'Your Titan'} gets a new key", shown={
+            "What this says, for ever": "The Titan at the new address is the same one as before, and you, his maker, confirm it.", "Why": s["reason"], "Old address": s["old"],
+            "New address": s["new"], "Cost": "Nothing for you. He pays about 0.002 SOL himself."}) as page:
+        def tell(text: str) -> None:
+            say(text)
+            page.tell(text, again="sign once more" in text)
+        him.say = tell
+
+        async def sign(fresh):
+            say(f"\nOpen this address in the browser that has your wallet, and sign there:\n\n    {page.url}\n\nWhen the browser is on another machine, first run there:  "
+                f"ssh -N -L {page.port}:localhost:{page.port} <this machine>\nIt waits. Ctrl-C ends it, and nothing is lost.\n")
+            return await page.sign(fresh)
+        try:
+            certificate = await him.certify(sign)
+        except Exception as e:
+            page.tell(f"It did not work: {e}", end=True)
+            raise
+        finally:
+            him.say = say
+        page.tell(f"Done. The certificate is on the chain: {certificate}. You can close this page.", end=True)
+        return certificate
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("step", choices=("prepare", "certify", "switch"))
@@ -365,7 +408,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--rpc-url", default="")
     p.add_argument("--data", default="data")
     p.add_argument("--reason", default="", help="prepare: one or two plain sentences, public for ever")
-    p.add_argument("--maker-keypair", default="", help="certify: a file with the maker's key (for the test network)")
+    p.add_argument("--maker-keypair", default="", help="certify: a file with the maker's key, for a trial; without it the maker signs with the wallet in his browser")
+    p.add_argument("--port", type=int, default=8765, help="certify: where the page for the wallet is served, on this machine only")
     p.add_argument("--birth-is-lost", action="store_true", help="certify: the texts he was born with exist nowhere any more")
     a = p.parse_args(argv)
     if a.step == "prepare" and len(a.reason) < 20:
@@ -380,13 +424,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             await him.prepare(a.reason)
         elif a.step == "certify":
             him.birth_is_lost = a.birth_is_lost
-            if not a.maker_keypair:
-                raise Stop("--maker-keypair is missing: signing with a wallet program is not built yet")
-            maker = _keypair(Path(a.maker_keypair))
+            if a.maker_keypair:
+                maker = _keypair(Path(a.maker_keypair))
 
-            async def sign(_tx, message: bytes) -> bytes:
-                return bytes(maker.sign_message(message))
-            await him.certify(sign)
+                async def sign(fresh):
+                    tx = await fresh()
+                    return tx, maker.sign_message(bytes(tx.message))
+                await him.certify(sign)
+            else:
+                await certify_with_a_wallet(him, a.port)
         else:
             await him.switch()
     try:

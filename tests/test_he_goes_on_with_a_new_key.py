@@ -94,8 +94,9 @@ def him(tmp_path, monkeypatch):
     seen = []
     change = lambda: T.Change("data", "luna", net, ask=lambda _q: seen[0], show=seen.append, say=lambda _t: None)  # noqa: E731
 
-    async def sign(_tx, message):
-        return bytes(maker.sign_message(message))
+    async def sign(fresh):
+        tx = await fresh()
+        return tx, maker.sign_message(bytes(tx.message))
     return change, net, chain, old, maker, seen, sign, data
 
 
@@ -163,8 +164,9 @@ def test_only_his_maker_can_sign(him):
     change, net, chain, old, _maker, _seen, _sign, data = him
     asyncio.run(change().prepare("His maker wants a new key for him."))
 
-    async def thief(_tx, message):
-        return bytes(old.sign_message(message))
+    async def thief(fresh):
+        tx = await fresh()
+        return tx, old.sign_message(bytes(tx.message))
     with pytest.raises(T.Stop, match="not a signature of"):
         asyncio.run(change().certify(thief))
     assert asyncio.run(line_of(str(old.pubkey()), chain)).newest == str(old.pubkey())
