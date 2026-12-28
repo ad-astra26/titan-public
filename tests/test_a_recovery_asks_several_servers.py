@@ -114,3 +114,14 @@ def test_another_transaction_than_the_one_asked_for_does_not_count(world):
     servers.hides[OTHER] = {birth}
     with pytest.raises(RuntimeError, match="another transaction"):
         asyncio.run(reader.transaction(birth))
+
+
+def test_an_error_names_the_server_and_not_its_address(monkeypatch):
+    """The address of a private server holds a credential; an error lands in logs and on screens."""
+    import httpx
+    from titan_hcl.utils import solana_client
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **k: real(transport=httpx.MockTransport(lambda _r: httpx.Response(403)), **k))
+    with pytest.raises(RuntimeError) as e:
+        asyncio.run(solana_client._rpc_post("https://node.example/v2/hidden-part", "getBalance", []))
+    assert "node.example" in str(e.value) and "403" in str(e.value) and "hidden-part" not in f"{e.value!r}{e.value.__cause__}{e.value.__context__}"

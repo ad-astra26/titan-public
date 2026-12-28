@@ -212,7 +212,6 @@ class SolanaReader:
         """What this server answers. It is asked again when it fails: the free archive says "please try again" now and
         then. An address can hold a key, so only its host is named.
         """
-        import httpx
         from titan_hcl.utils.solana_client import _rpc_post
         why = ""
         for n in range(self.TRIES):
@@ -220,8 +219,6 @@ class SolanaReader:
                 await asyncio.sleep(self.PAUSE)
             try:
                 return (await _rpc_post(url, method, params, timeout=self.ANSWER_IN)).get("result")
-            except httpx.HTTPStatusError as e:
-                why = f"HTTP {e.response.status_code}"
             except Exception as e:  # noqa: BLE001 — said below, and another server is asked
                 why = (f"{type(e).__name__} {e}" if str(e) else type(e).__name__).replace(url, "…")
         raise RuntimeError(f"{urlsplit(url).hostname}: {why}")

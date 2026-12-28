@@ -1350,12 +1350,11 @@ async def _rpc_post(rpc_url: str, method: str, params: list, *, timeout: float =
                 last = resp
                 await asyncio.sleep(min(10.0, 0.5 * (2 ** attempt)))  # 0.5,1,2,4,8,10
                 continue
-            resp.raise_for_status()
-            body = resp.json()
+            last = resp
             break
-        else:
-            last.raise_for_status()
-            return {}
+    if last.is_error:                    # the host only: the address of a private server holds a credential
+        raise RuntimeError(f"{httpx.URL(rpc_url).host} answered {method} with HTTP {last.status_code}")
+    body = last.json()
     if isinstance(body, dict) and body.get("error"):
         raise RuntimeError(f"RPC {method} error: {body['error']}")
     return body

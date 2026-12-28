@@ -4,6 +4,8 @@ address, documents.
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 
 from solders.hash import Hash
 from solders.instruction import AccountMeta, Instruction
@@ -58,3 +60,71 @@ class Chain:
         if name not in self.docs:
             raise RuntimeError("no gateway has it")
         return self.docs[name]
+
+
+class Net:
+    """The network with money: what each account holds follows from the transactions."""
+    network = "devnet"
+
+    def __init__(self, chain):
+        self.reader, self.has, self.break_at, self.arrives, self.sent = chain, {}, None, False, 0
+
+    async def balance(self, a):
+        return self.has.get(a, 0)
+
+    async def blockhash(self):
+        from solders.hash import Hash
+        self.sent += 1
+        return str(Hash(self.sent.to_bytes(32, "big")))
+
+    async def put(self, body, key_file, what):
+        assert os.path.exists(key_file)
+        return self.reader.store(body)
+
+    async def send(self, raw):
+        from scripts.continue_titan import Stop
+        cut = self.break_at == len(self.reader.order)
+        if cut:
+            self.break_at = None
+        if cut and not self.arrives:
+            raise Stop("the line is cut")
+        m = Transaction.from_bytes(raw).message
+        keys, has = [str(k) for k in m.account_keys], dict(self.has)
+        for i in m.instructions:
+            data, acc = bytes(i.data), [keys[k] for k in i.accounts]
+            if keys[i.program_id_index] == "11111111111111111111111111111111":
+                n = int.from_bytes(data[4:12], "little")
+                assert has.get(acc[0], 0) >= n
+                has[acc[0]], has[acc[1]] = has[acc[0]] - n, has.get(acc[1], 0) + n
+            elif data[:8] == bytes([141, 103, 17, 126, 72, 75, 29, 29]):
+                has[acc[1]] = has.get(acc[1], 0) + has.pop(acc[0])
+            elif data[:8] == bytes([48, 191, 163, 44, 71, 129, 63, 164]):
+                assert not has.get(acc[0])
+                has[acc[0]], has[acc[1]] = 1_746_960, has[acc[1]] - 1_746_960
+        self.has, sig = has, self.reader.add(raw)
+        if cut:
+            raise Stop("the line is cut, and nobody said that it arrived")
+        return sig
+
+
+def give_a_birth(root, chain: Chain, key: Keypair, maker: Keypair, titan_id: str) -> None:
+    """What a birth leaves on his disk and on the chain, for a Titan with this key in the folder `root`."""
+    from scripts.genesis_ceremony import build_shard3_memo
+    from titan_hcl.logic.birth_dna import compute_dna_hash
+    from titan_hcl.utils.crypto import encrypt_for_machine
+    from titan_hcl.utils.directive_signer import compute_constitution_hash
+    from titan_hcl.utils.own_key_part import save_part
+    from titan_hcl.utils.shamir import encrypt_shard3, split_secret
+    data, address, parts = root / "data", str(key.pubkey()), split_secret(bytes(key))
+    chain.memo(build_shard3_memo(encrypt_shard3(parts[2], address)), key)
+    dna = {"clock": {"speed": 0.35}, "_meta": {"source": "x"}}
+    (data / "birth_dna_snapshot.json").write_text(json.dumps({"dna": dna, "hash": compute_dna_hash(dna), "timestamp": 1.5}))
+    (root / "titan_constitution.md").write_text("## Prime Directives\n* **Truth**: never deceive.\n")
+    words = compute_constitution_hash(str(root / "titan_constitution.md"))
+    chain.memo(f"TITAN|GENESIS|name=Luna|maker={maker.pubkey()}|dna={compute_dna_hash(dna)[:16]}|dir={words[:16]}", key)
+    for name in ("titan_identity_keypair.json", "runtime_keypair.json"):
+        (data / name).write_text(json.dumps(list(bytes(key))))
+    (data / "titan_identity.json").write_text(json.dumps({"titan_id": titan_id, "titan_pubkey": address}))
+    (data / "genesis_record.json").write_text(json.dumps({"titan_pubkey": address, "nft_address": "birth", "shard3_tx": "S", "vault_pda": "V"}))
+    (data / "soul_keypair.enc").write_bytes(encrypt_for_machine(bytes(key), str(data / "hw_salt.bin")))
+    save_part(data, parts[1])

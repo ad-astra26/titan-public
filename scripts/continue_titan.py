@@ -33,6 +33,16 @@ class TooLate(Stop):
     """The transaction was refused because it is too old. It never arrived, so it can be made and signed again."""
 
 
+def his_own_server(network: str) -> str:
+    """The Solana server his maker named in his settings, when it is one for this network; otherwise the free public
+    one.
+    """
+    from titan_hcl import params
+    from titan_hcl.chain.rpc import solana_address
+    his = params.get_params("network") or {}
+    return solana_address(his) if (his.get("solana_network") == "devnet") == (network == "devnet") else RPC[network]
+
+
 class Net:
     """Solana and Arweave, for reading and writing."""
 
@@ -416,7 +426,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         p.error("--reason: say in plain words why; it stands in the certificate")
 
     async def run() -> None:
-        net = Net(a.network, a.rpc_url)
+        print("Reading his whole line on the chain. With many notes this takes about a minute.", flush=True)
+        net = Net(a.network, a.rpc_url or his_own_server(a.network))
         if not await net.is_the_right_network():
             raise Stop(f"the RPC address does not lead to {a.network}")
         him = Change(a.data, a.titan_id, net, ask=input, show=_show_on_a_terminal)

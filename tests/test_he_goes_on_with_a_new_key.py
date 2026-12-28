@@ -10,62 +10,13 @@ from pathlib import Path
 
 import pytest
 from solders.keypair import Keypair
-from solders.transaction import Transaction
 
 from scripts import continue_titan as T
-from scripts.genesis_ceremony import build_shard3_memo
-from tests.chain_in_memory import Chain
+from tests.chain_in_memory import Chain, Net, give_a_birth
 from titan_hcl.chain.continuation import key_from_part, line_of
-from titan_hcl.logic.birth_dna import compute_dna_hash
-from titan_hcl.utils.crypto import decrypt_for_machine, encrypt_for_machine
-from titan_hcl.utils.directive_signer import compute_constitution_hash
-from titan_hcl.utils.own_key_part import load_part, save_part
-from titan_hcl.utils.shamir import encrypt_shard3, split_secret
+from titan_hcl.utils.crypto import decrypt_for_machine
+from titan_hcl.utils.own_key_part import load_part
 from titan_hcl.utils.solana_client import derive_vault_pda
-
-
-class Net:
-    """The network with money: what each account holds follows from the transactions."""
-    network = "devnet"
-
-    def __init__(self, chain):
-        self.reader, self.has, self.break_at, self.arrives, self.sent = chain, {}, None, False, 0
-
-    async def balance(self, a):
-        return self.has.get(a, 0)
-
-    async def blockhash(self):
-        from solders.hash import Hash
-        self.sent += 1
-        return str(Hash(self.sent.to_bytes(32, "big")))
-
-    async def put(self, body, key_file, what):
-        assert os.path.exists(key_file)
-        return self.reader.store(body)
-
-    async def send(self, raw):
-        cut = self.break_at == len(self.reader.order)
-        if cut:
-            self.break_at = None
-        if cut and not self.arrives:
-            raise T.Stop("the line is cut")
-        m = Transaction.from_bytes(raw).message
-        keys, has = [str(k) for k in m.account_keys], dict(self.has)
-        for i in m.instructions:
-            data, acc = bytes(i.data), [keys[k] for k in i.accounts]
-            if keys[i.program_id_index] == "11111111111111111111111111111111":
-                n = int.from_bytes(data[4:12], "little")
-                assert has.get(acc[0], 0) >= n
-                has[acc[0]], has[acc[1]] = has[acc[0]] - n, has.get(acc[1], 0) + n
-            elif data[:8] == bytes([141, 103, 17, 126, 72, 75, 29, 29]):
-                has[acc[1]] = has.get(acc[1], 0) + has.pop(acc[0])
-            elif data[:8] == bytes([48, 191, 163, 44, 71, 129, 63, 164]):
-                assert not has.get(acc[0])
-                has[acc[0]], has[acc[1]] = 1_746_960, has[acc[1]] - 1_746_960
-        self.has, sig = has, self.reader.add(raw)
-        if cut:
-            raise T.Stop("the line is cut, and nobody said that it arrived")
-        return sig
 
 
 @pytest.fixture
@@ -75,20 +26,9 @@ def him(tmp_path, monkeypatch):
     address, data = str(old.pubkey()), tmp_path / "data"
     (data / "timechain").mkdir(parents=True)
     (data / "timechain/chain_main.bin").write_bytes(b"his days" * 100)
-    part3 = split_secret(bytes(old))[2]
-    chain.memo(build_shard3_memo(encrypt_shard3(part3, address)), old)
-    dna = {"clock": {"speed": 0.35}, "_meta": {"source": "x"}}
-    (data / "birth_dna_snapshot.json").write_text(json.dumps({"dna": dna, "hash": compute_dna_hash(dna), "timestamp": 1.5}))
-    (tmp_path / "titan_constitution.md").write_text("## Prime Directives\n* **Truth**: never deceive.\n")
-    words = compute_constitution_hash("titan_constitution.md")
-    chain.memo(f"TITAN|GENESIS|name=Luna|maker={maker.pubkey()}|dna={compute_dna_hash(dna)[:16]}|dir={words[:16]}", old)
-    (data / "titan_identity_keypair.json").write_text(json.dumps(list(bytes(old))))
-    (data / "runtime_keypair.json").write_text(json.dumps(list(bytes(old))))
+    give_a_birth(tmp_path, chain, old, maker, "luna")
     (data / "titan_identity.json").write_text(json.dumps({"titan_id": "luna", "kin": "x"}))
-    (data / "genesis_record.json").write_text(json.dumps({"titan_pubkey": address, "nft_address": "birth", "shard3_tx": "S", "vault_pda": "V"}))
     (data / "backup_unified_manifest_luna.json").write_text("{}")
-    (data / "soul_keypair.enc").write_bytes(encrypt_for_machine(bytes(old), str(data / "hw_salt.bin")))
-    save_part(data, split_secret(bytes(old))[1])
     net = Net(chain)
     net.has = {address: 7_215_001, str(derive_vault_pda(old.pubkey())[0]): 1_746_960}
     seen = []
@@ -237,3 +177,20 @@ def test_an_unknown_status_is_an_error_and_not_a_no():
     assert not is_confirmed(None) and not is_confirmed("processed")
     with pytest.raises((KeyError, TypeError)):
         is_confirmed("done")
+
+
+@pytest.mark.parametrize("his, asked, expected", (("mainnet-beta", "mainnet", "https://his.example"), ("mainnet-beta", "devnet", T.RPC["devnet"]), ("devnet", "devnet", "https://his.example")))
+def test_the_tool_asks_his_own_server_and_says_that_it_takes_a_while(monkeypatch, capsys, his, asked, expected):
+    """The free server needs half a minute for every answer; his maker has named a better one in his settings, for
+    one of the two networks.
+    """
+    from titan_hcl import params
+    monkeypatch.setattr(params, "get_params", lambda _section: {"solana_network": his, "premium_rpc_url": "https://his.example"})
+    asked_at = []
+
+    async def wrong(net):
+        asked_at.append(net.rpc)
+        return False
+    monkeypatch.setattr(T.Net, "is_the_right_network", wrong)
+    assert T.main(["switch", "--titan-id", "luna", "--network", asked]) == 1
+    assert asked_at == [expected] and "minute" in capsys.readouterr().out.split("STOPPED")[0]
