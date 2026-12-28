@@ -65,6 +65,9 @@ class FakeChainProvider(ChainProvider):
     async def balance(self) -> float:
         return self._balance_sol
 
+    async def price(self, size_bytes: int) -> float:
+        return size_bytes * 5.4e-10
+
     async def fund(self, amount_sol: float, *, daily_cap_sol: float = 0.0) -> Optional[str]:
         if daily_cap_sol > 0:
             amount_sol = min(amount_sol, daily_cap_sol)   # mimic the real cap trim

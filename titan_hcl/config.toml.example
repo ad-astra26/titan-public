@@ -242,7 +242,7 @@ backup_config_toml = false
 # On mainnet it spends real SOL from Titan's wallet, never more than daily_cap_sol a day. Off until his maker says yes; then false = you fill it yourself.
 [backup.fund]
 enabled = false
-# Top up when the estimated Irys runway falls below this many days.
+# Top up when the deposit lasts for fewer days than this.
 min_runway_days = 3.0
 # When topping up, buy this many days of runway.
 target_runway_days = 14.0

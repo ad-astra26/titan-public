@@ -28,7 +28,7 @@ def _arweave_gateway(arweave_uri: str | None) -> str | None:
     tx = arweave_uri.replace("ar://", "")
     if tx.startswith("devnet_") or tx.startswith("fake_"):
         return None                       # local pseudo-tx — not publicly resolvable
-    return f"https://gateway.irys.xyz/{tx}"
+    return f"https://arweave.net/{tx}"
 
 
 def build_public_view(row: dict) -> dict:

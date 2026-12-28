@@ -160,13 +160,13 @@ def format_backup_failure(backup_type: str, error: str,
     return "\n".join(parts)
 
 
-def format_runway_alert(tier: str, irys_sol: float, days: float) -> str:
+def format_runway_alert(tier: str, deposit_sol: float, days: float) -> str:
     emoji = {"green": "✅", "yellow": "ℹ️", "orange": "⚠️", "red": "🔴"}.get(tier, "ℹ️")
-    header = f"{emoji} *Irys runway — tier {tier.upper()}*"
-    body = f"{irys_sol:.4f} SOL deposit ≈ {days:.1f} days"
+    header = f"{emoji} *Deposit for permanent backups — tier {tier.upper()}*"
+    body = f"{deposit_sol:.4f} SOL deposit ≈ {days:.1f} days"
     cta = ""
     if tier == "red":
-        cta = "\n\n*TOP UP NOW* — `node scripts/irys_upload.js fund <lamports> data/titan_identity_keypair.json https://api.mainnet-beta.solana.com`"
+        cta = "\n\n*TOP UP NOW* — send SOL to his wallet and set `[backup.fund] enabled = true`"
     elif tier == "orange":
         cta = "\n\nTop up today if possible."
     elif tier == "yellow":

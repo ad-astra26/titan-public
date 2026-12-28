@@ -89,7 +89,7 @@ def test_every_early_return_in_the_ship_path_releases_the_scratch():
     """
     src = (ROOT / "titan_hcl/logic/backup.py").read_text(encoding="utf-8")
     start = src.index("async def _ship_staged_event_v2")
-    end = src.index("async def _auto_fund_irys_before_upload")
+    end = src.index("async def _auto_fund_before_upload")
     body = src[start:end]
     # every `return False` before the try/finally must be preceded by a release
     pre_try = body[:body.index("        try:\n            result = await worker.ship_event")]

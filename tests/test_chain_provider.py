@@ -83,8 +83,8 @@ async def test_real_provider_commit_needs_signer():
 
 @pytest.mark.asyncio
 async def test_real_provider_funding_devnet_is_noop():
-    """on devnet there is no real Irys deposit — balance() is +inf (treated as unlimited by runway logic) and fund()
-    is a no-op (no spend).
+    """on devnet there is no real deposit — balance() is +inf (treated as unlimited by runway logic) and fund() is a
+    no-op (no spend).
     """
     cp = ArweaveChainProvider(keypair_path="/nonexistent", network="devnet")
     assert await cp.balance() == float("inf")

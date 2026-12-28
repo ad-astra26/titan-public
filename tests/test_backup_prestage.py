@@ -202,14 +202,14 @@ async def test_auto_fund_via_chain_provider(tmp_path, monkeypatch):
     def _fund_params(section, fund):
         return {"fund": fund} if section == "backup" else {}
 
-    # enabled + low Irys deposit → low runway → chain.fund fires (bounded)
+    # enabled + low deposit → low runway → chain.fund fires (bounded)
     monkeypatch.setattr(bmod, "get_params",
                         lambda section: _fund_params(section, {"enabled": True}))
     fake = FakeChainProvider()
     fake._balance_sol = 0.05            # ~1.2d runway at the default burn → < min 3d
     b_on = RebirthBackup(network_client=None, titan_id="T1", chain_provider=fake,
                          full_config={})
-    await b_on._auto_fund_irys_before_upload()
+    await b_on._auto_fund_before_upload()
     assert len(fake.fund_log) == 1 and fake.fund_log[0] > 0
 
     # disabled → no-op (no fund)
@@ -219,7 +219,7 @@ async def test_auto_fund_via_chain_provider(tmp_path, monkeypatch):
     fake2._balance_sol = 0.05
     b_off = RebirthBackup(network_client=None, titan_id="T1", chain_provider=fake2,
                           full_config={})
-    await b_off._auto_fund_irys_before_upload()
+    await b_off._auto_fund_before_upload()
     assert fake2.fund_log == []
 
 

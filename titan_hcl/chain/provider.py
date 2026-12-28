@@ -17,11 +17,13 @@ logger = logging.getLogger(__name__)
 
 HeadStatus = Literal["present", "missing", "unverified"]
 
-# Gateways for reads/HEAD — Irys first (canonical, most-reliable), then base
-# layer (mirrors ArweaveStore + scripts/backup_reconcile.py).
-_GATEWAYS = (
-    "https://gateway.irys.xyz",
+# Where a stored file is read, tried in this order. One list for the whole program. A new file is at once at turbo-gateway.com; some large ones from
+# before June 2026 answer in time only at gateway.irys.xyz (the service he used then), so it stays.
+GATEWAYS = (
     "https://arweave.net",
+    "https://turbo-gateway.com",
+    "https://gateway.irys.xyz",
+    "https://permagate.io",
 )
 _DEVNET_CACHE = "data/arweave_devnet"
 _CHUNK = 1 << 20  # 1 MiB streaming chunk
@@ -32,7 +34,7 @@ PutSource = Union[bytes, bytearray, str]  # bytes/bytearray ⇒ data; str ⇒ a 
 class ChainProvider(abc.ABC):
     """The only chain verbs the codebase needs. Inject one per process; tests use `FakeChainProvider`."""
 
-    # ── DATA plane — immutable bytes on Arweave/Irys ──────────────
+    # ── DATA plane — immutable bytes on Arweave ───────────────────
     @abc.abstractmethod
     async def put(self, src: PutSource, *,
                   content_type: str = "application/octet-stream",
@@ -66,9 +68,13 @@ class ChainProvider(abc.ABC):
     async def list_memos(self, address: str, *, limit: Optional[int] = None) -> list[str]:
         raise NotImplementedError("ChainProvider.list_memos — plan")
 
-    # ── FUNDING plane (Irys deposit) ──────────────────────────────
+    # ── FUNDING plane (the deposit for Arweave) ──────────────────────────────
     async def balance(self) -> float:
         raise NotImplementedError("ChainProvider.balance — plan")
+
+    async def price(self, size_bytes: int) -> float:
+        """What storing a file of this size costs today, in SOL."""
+        raise NotImplementedError("ChainProvider.price")
 
     async def fund(self, amount_sol: float, *, daily_cap_sol: float = 0.0) -> Optional[str]:
         raise NotImplementedError("ChainProvider.fund — plan")
@@ -79,8 +85,8 @@ def _is_devnet_tx(tx_id: str) -> bool:
 
 
 class ArweaveChainProvider(ChainProvider):
-    """Real data-plane provider: persistent Irys daemon (mainnet) + local cache (devnet). Absorbs `ArweaveStore`'s
-    upload/fetch I/O.
+    """Real data-plane provider: Arweave through `turbo.Turbo` (mainnet) + local cache (devnet). Absorbs
+    `ArweaveStore`'s upload/fetch I/O.
     """
 
     def __init__(self, *, keypair_path: str, network: str, rpc_url: str = "",
@@ -106,17 +112,13 @@ class ArweaveChainProvider(ChainProvider):
         await asyncio.to_thread(refuse_key_material, src if isinstance(src, str) else bytes(src), keypair_path=self._keypair_path)
         if self._devnet:
             return self._devnet_put(src, tags)
-        from titan_hcl.utils.irys_persistent_client import get_daemon, IrysDaemonError
-        try:
-            daemon = await get_daemon(self._keypair_path, self._rpc_url)
-        except Exception as e:  # daemon unavailable
-            raise IrysDaemonError(
-                f"Irys daemon unavailable for put — HARD-FAIL (no subprocess fallback): {e}") from e
-        if isinstance(src, str):
-            res = await daemon.upload_file(src, content_type=content_type, tags=tags)
-        else:
-            res = await daemon.upload_data(bytes(src), content_type=content_type, tags=tags)
-        return res.tx_id
+        return await self._road().upload(src if isinstance(src, str) else bytes(src), tags={
+            "Content-Type": content_type, "App-Name": "Titan-Sovereign-AI", "App-Version": "6.0", **{k: v for k, v in tags.items() if k != "Content-Type"}})
+
+    def _road(self):
+        from titan_hcl.chain.turbo import Turbo
+        from titan_hcl.utils.solana_client import DEFAULT_MAINNET_RPC
+        return Turbo(self._keypair_path, self._rpc_url or DEFAULT_MAINNET_RPC)
 
     def _devnet_put(self, src: PutSource, tags: dict) -> str:
         data = self._read_src(src)
@@ -154,7 +156,7 @@ class ArweaveChainProvider(ChainProvider):
         import asyncio
         import httpx
         os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
-        for gw in _GATEWAYS:
+        for gw in GATEWAYS:
             for attempt in range(3):
                 try:
                     async with httpx.AsyncClient(timeout=300, follow_redirects=True) as c:
@@ -173,7 +175,7 @@ class ArweaveChainProvider(ChainProvider):
                                  gw, tx_id[:12], e)
                     await asyncio.sleep(min(8.0, 0.5 * (2 ** attempt)))
         logger.error("[ChainProvider] get_to_file FAILED %s across %s",
-                     tx_id[:16], _GATEWAYS)
+                     tx_id[:16], GATEWAYS)
         return False
 
     # ── get_bytes (small objects only) ──
@@ -183,7 +185,7 @@ class ArweaveChainProvider(ChainProvider):
             return local.read_bytes() if local.exists() else None
         import asyncio
         import httpx
-        for gw in _GATEWAYS:
+        for gw in GATEWAYS:
             for attempt in range(3):
                 try:
                     async with httpx.AsyncClient(timeout=120, follow_redirects=True) as c:
@@ -204,7 +206,7 @@ class ArweaveChainProvider(ChainProvider):
             local = Path(_DEVNET_CACHE) / f"{tx_id}.data"
             return "present" if local.exists() else "missing"
         last = ""
-        for gw in _GATEWAYS:
+        for gw in GATEWAYS:
             for _ in range(max(1, attempts)):
                 try:
                     import asyncio
@@ -268,26 +270,20 @@ class ArweaveChainProvider(ChainProvider):
         return await get_signatures_for_address(
             address, rpc_url=self._rpc_url or None, limit=limit)
 
-    # ── FUNDING plane — Irys deposit, bounded ──────────
+    # ── FUNDING plane — the deposit for Arweave, bounded ──────────
     async def balance(self) -> float:
-        """Irys deposit balance in SOL. Daemon-only; devnet has no real deposit (returns +inf so the cap/runway logic
-        treats it as unlimited).
+        """The deposit in SOL; the test network has no real one (+inf, so the cap and runway logic treats it as
+        unlimited).
         """
-        if self._devnet:
-            return float("inf")
-        from titan_hcl.utils.irys_persistent_client import get_daemon, IrysDaemonError
-        try:
-            daemon = await get_daemon(self._keypair_path, self._rpc_url)
-        except Exception as e:
-            raise IrysDaemonError(
-                f"Irys daemon unavailable for balance — HARD-FAIL: {e}") from e
-        _atomic, readable = await daemon.balance()
-        return float(readable)
+        return float("inf") if self._devnet else await self._road().balance_sol()
+
+    async def price(self, size_bytes: int) -> float:
+        return 0.0 if self._devnet else await self._road().price_sol(size_bytes)
 
     async def fund(self, amount_sol: float, *, daily_cap_sol: float = 0.0) -> Optional[str]:
-        """Top up the Irys deposit by `amount_sol`, BOUNDED: trimmed to the remaining daily cap (when `daily_cap_sol` >
-        0), and every top-up recorded to the audit log atomically. Returns the fund tx, or None (capped to zero /
-        devnet / no-tx). The runway/target DECISION (how much, when) is the caller's — this is the bounded primitive.
+        """Top up the deposit by `amount_sol`, BOUNDED: trimmed to the remaining daily cap (when `daily_cap_sol` > 0),
+        and every top-up recorded to the audit log atomically. Returns the fund tx, or None (capped to zero / devnet /
+        no-tx). The runway/target DECISION (how much, when) is the caller's — this is the bounded primitive.
         """
         if amount_sol <= 0 or self._devnet:
             return None
@@ -299,19 +295,13 @@ class ArweaveChainProvider(ChainProvider):
                             daily_cap_sol, today_total)
                 return None
             amount_sol = min(amount_sol, remaining)
-        from titan_hcl.utils.irys_persistent_client import get_daemon, IrysDaemonError
+        from titan_hcl.chain.turbo import NotNotedYet
         try:
-            daemon = await get_daemon(self._keypair_path, self._rpc_url)
-        except Exception as e:
-            raise IrysDaemonError(
-                f"Irys daemon unavailable for fund — HARD-FAIL: {e}") from e
-        res = await daemon.fund(int(round(amount_sol * 1e9)))
-        tx = None
-        if isinstance(res, dict):
-            tx = (res.get("tx_id") or res.get("tx") or res.get("id")
-                  or res.get("signature"))
-        if tx:
-            self._record_fund(amount_sol, str(tx))
+            tx = await self._road().fund(int(round(amount_sol * 1e9)))
+        except NotNotedYet as e:
+            self._record_fund(amount_sol, e.tx)         # it is paid, so it counts for the day
+            raise
+        self._record_fund(amount_sol, tx)
         return tx
 
     # funding-state accumulator (moved from BackupCascade — funding IS chain I/O;

@@ -1,6 +1,6 @@
-"""logic/backup.py Sovereign backup system: Arweave permanent storage via Irys. V5.0: Meditation-triggered
-backups. Direct memory backend (DuckDB + FAISS + Kuzu). Daily personality (~70MB compressed) + weekly full
-soul (~200MB compressed). Triggered by MEDITATION_COMPLETE events (Titan's own time).
+"""logic/backup.py Sovereign backup system: permanent storage on Arweave. V5.0: Meditation-triggered backups.
+Direct memory backend (DuckDB + FAISS + Kuzu). Daily personality (~70MB compressed) + weekly full soul (~200MB
+compressed). Triggered by MEDITATION_COMPLETE events (Titan's own time).
 """
 import asyncio
 import logging
@@ -277,10 +277,10 @@ class RebirthBackup:
                 return False
 
             try:
-                await self._auto_fund_irys_before_upload()
+                await self._auto_fund_before_upload()
             except Exception as _af_err:
                 logger.warning(
-                    "[Backup] Irys auto-fund check raised: %s", _af_err)
+                    "[Backup] auto-fund check raised: %s", _af_err)
 
             try:
                 _staged = self._take_fresh_staged_event(today)
@@ -1545,12 +1545,12 @@ class RebirthBackup:
 
     async def _probe_latest_chain_head(self, manifest, latest_id) -> str:
         """Cheap reachability probe used to gate self_heal: HEAD the LATEST event's component tx_ids via the gateway (a
-        direct HTTP HEAD — daemon-INDEPENDENT, so it works even when the fetch path's Irys daemon is still warming at
-        boot). Returns: • 'present'    — ANY component tx is on the gateway (HTTP 200): the chain is reachable, so the
-        reconstruct's fetch failure was TRANSIENT → DEFER, never self_heal. • 'missing'    — EVERY probed tx is a
-        DEFINITIVE 404/410: the chain is genuinely gone → self_heal is the honest recovery. • 'unverified' — timeouts
-        / no tx_ids / uncertain: never proven gone → treated as transient (DEFER). INV: self_heal needs POSITIVE proof
-        the chain is gone, never a guess.
+        direct HTTP HEAD — daemon-INDEPENDENT, so it works even when the network is still warming at boot). Returns: •
+        'present'    — ANY component tx is on the gateway (HTTP 200): the chain is reachable, so the reconstruct's
+        fetch failure was TRANSIENT → DEFER, never self_heal. • 'missing'    — EVERY probed tx is a DEFINITIVE
+        404/410: the chain is genuinely gone → self_heal is the honest recovery. • 'unverified' — timeouts / no tx_ids
+        / uncertain: never proven gone → treated as transient (DEFER). INV: self_heal needs POSITIVE proof the chain
+        is gone, never a guess.
         """
         latest = manifest.get_latest_event()
         if not latest:
@@ -2090,9 +2090,9 @@ class RebirthBackup:
             if getattr(staged, "scratch_dir", None) and os.path.isdir(staged.scratch_dir):
                 shutil.rmtree(staged.scratch_dir, ignore_errors=True)
 
-    async def _auto_fund_irys_before_upload(self) -> None:
-        """Irys auto-fund via the ChainProvider ( tail) — `chain.balance()` + the BOUNDED `chain.fund()` replace the
-        legacy subprocess-`node` Irys path. Config lives under `[backup.fund]`, read via the per-section SHM slot
+    async def _auto_fund_before_upload(self) -> None:
+        """Auto-fund of the deposit via the ChainProvider ( tail) — `chain.balance()` + the BOUNDED `chain.fund()`
+        replace the legacy path through `node`. Config lives under `[backup.fund]`, read via the per-section SHM slot
         (`get_params("backup")["fund"]`, the config-as-SHM contract — mirrors `[backup.mirror]`). Q-CP-3 chose
         `[chain.fund]`, but config-as-SHM addresses config by worker-OWNED section and `chain` is not one while
         `backup` owns funding, so the funding keys are homed under the backup slot. No-op when disabled / runway
@@ -2104,11 +2104,11 @@ class RebirthBackup:
             return
         chain = self._ensure_chain()
         try:
-            irys_sol = await chain.balance()
+            deposit_sol = await chain.balance()
         except Exception as e:
-            logger.warning("[Backup] Irys auto-fund: balance query failed: %s", e)
+            logger.warning("[Backup] auto-fund: balance query failed: %s", e)
             return
-        if irys_sol == float("inf"):
+        if deposit_sol == float("inf"):
             return  # devnet — no real deposit
         # Runway estimator needs a representative upload size — use the staged
         # event's total tarball size when available, else a sane daily default.
@@ -2124,23 +2124,27 @@ class RebirthBackup:
                     size_mb = total / 1048576.0
         except Exception:
             pass
-        avg_cost = max(size_mb, 1.0) * 0.0002 * 2.0  # 2× safety margin (match S4)
+        try:
+            avg_cost = await chain.price(int(max(size_mb, 1.0) * 1048576)) * 2.0  # 2× safety margin
+        except Exception as e:
+            logger.warning("[Backup] auto-fund: today's price is not readable: %s", e)
+            return
         daily_burn = avg_cost * float(fcfg.get("avg_uploads_per_day", 3.0))
-        runway = irys_sol / daily_burn if daily_burn > 0 else 1e9
+        runway = deposit_sol / daily_burn if daily_burn > 0 else 1e9
         if runway >= float(fcfg.get("min_runway_days", 3.0)):
             return  # runway sufficient
         target_sol = float(fcfg.get("target_runway_days", 14.0)) * daily_burn
-        amount = max(0.0, target_sol - irys_sol)
+        amount = max(0.0, target_sol - deposit_sol)
         if amount <= 0:
             return
         try:
             tx = await chain.fund(
                 amount, daily_cap_sol=float(fcfg.get("daily_cap_sol", 0.05)))
         except Exception as e:
-            logger.warning("[Backup] Irys auto-fund: fund failed: %s", e)
+            logger.warning("[Backup] auto-fund: fund failed: %s", e)
             return
         if tx:
-            logger.info("[Backup] Irys auto-fund: FUNDED ~%.4f SOL (runway was %.2fd) tx=%s", amount, runway, str(tx)[:16])
+            logger.info("[Backup] auto-fund: FUNDED ~%.4f SOL (runway was %.2fd) tx=%s", amount, runway, str(tx)[:16])
 
     def create_local_diff_event(
         self,

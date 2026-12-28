@@ -470,7 +470,7 @@ def mint_genesis_nft_onchain(
             maker_pubkey=inputs["maker"], titan_pubkey=titan_pubkey)
         if simulate:
             # Metadata + recovery block fully built; the Arweave upload (a real
-            # SOL/Irys spend on mainnet) is SKIPPED — fail-closed, zero SOL.
+            # SOL spend on mainnet) is SKIPPED — fail-closed, zero SOL.
             nft_uri = SIMULATED_TX
             print(f"  [SIMULATE] Genesis NFT metadata built ({len(nft_metadata)} "
                   "fields) — Arweave upload SKIPPED (0 SOL).")

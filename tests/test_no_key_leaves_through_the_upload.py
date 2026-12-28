@@ -17,7 +17,8 @@ from solders.keypair import Keypair
 from titan_hcl.chain import ArweaveChainProvider
 from titan_hcl.chain import provider as provider_mod
 from titan_hcl.chain.no_key_leaves import KeyMaterialRefused
-from titan_hcl.utils import irys_persistent_client, shamir
+from titan_hcl.chain import turbo
+from titan_hcl.utils import shamir
 from titan_hcl.utils.arweave_store import ArweaveStore
 from titan_hcl.utils.own_key_part import save_part
 
@@ -35,17 +36,10 @@ def his(tmp_path, monkeypatch):
     save_part(tmp_path / "data", parts[1])
     arrived = []
 
-    class Daemon:
-        async def upload_file(self, path, **k):
-            return await self.upload_data(Path(path).read_bytes())
-
-        async def upload_data(self, data, **k):
-            arrived.append(data)
-            return irys_persistent_client.IrysUploadResult(tx_id="tx", url="u", size_bytes=len(data))
-
-    async def daemon(*a, **k):
-        return Daemon()
-    monkeypatch.setattr(irys_persistent_client, "get_daemon", daemon)
+    async def upload(self, src, *, tags=None):
+        arrived.append(Path(src).read_bytes() if isinstance(src, str) else src)
+        return "tx"
+    monkeypatch.setattr(turbo.Turbo, "upload", upload)
     return key, parts, arrived
 
 
@@ -165,15 +159,13 @@ def test_a_backup_is_searched_before_it_is_encrypted(his, tmp_path):
 
 
 def test_there_is_one_door():
-    """Whoever wants to upload goes through `ArweaveChainProvider.put`: nobody else speaks to the upload daemon, and
-    the helper script cannot upload.
+    """Whoever wants to upload goes through `ArweaveChainProvider.put`: nobody else speaks to the service that
+    stores.
     """
     others = []
     for folder in ("titan_hcl", "scripts", "titan_console"):
-        for p in (ROOT / folder).rglob("*.py"):
-            text = p.read_text(encoding="utf-8", errors="replace")
-            if re.search(r"daemon\.upload_|irys_upload\.js\"?,\s*\"upload|node2\.irys\.xyz/(tx|upload)|[\"']upload_(file|data)[\"']", text):
+        for p in (ROOT / folder).rglob("*"):
+            if p.suffix in (".py", ".js", ".sh") and re.search(r"chain\.turbo|import turbo|\bTurbo\(|upload\.ardrive\.io|(node\d|uploader)\.irys\.xyz|\.upload_data\(", p.read_text(encoding="utf-8", errors="replace")):
                 others.append(str(p.relative_to(ROOT)))
-    assert sorted(others) == ["titan_hcl/chain/provider.py", "titan_hcl/utils/irys_persistent_client.py"]
-    assert "uploadFile" not in (ROOT / "scripts/irys_upload.js").read_text() and "irys.upload(" not in (ROOT / "scripts/irys_upload.js").read_text()
+    assert sorted(others) == ["titan_hcl/chain/provider.py", "titan_hcl/chain/turbo.py"]
     assert provider_mod.refuse_key_material

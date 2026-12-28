@@ -5418,32 +5418,24 @@ async def get_v4_backup_history(request: Request, backup_type: str = "personalit
 
 
 async def get_v4_backup_wallet_runway(request: Request):
-    """I6 — Irys deposit + estimated days of runway at current spend rate."""
+    """The deposit for permanent backups, and for how many days it lasts at today's price (one backup of 35 MB a
+    day).
+    """
     try:
-        import os as _os, subprocess as _sp, json as _json
-        cfg = load_titan_params()
-        kp = cfg.get("network", {}).get("wallet_keypair_path", "")
+        import os as _os
+        net = load_titan_params().get("network", {})
+        kp = net.get("wallet_keypair_path", "")
         if not kp or not _os.path.exists(kp):
             return _ok({"available": False, "reason": "no_keypair"})
+        if net.get("solana_network", "devnet") == "devnet":
+            return _ok({"available": False, "reason": "devnet"})
+        from titan_hcl.chain.provider import ArweaveChainProvider
+        from titan_hcl.chain.rpc import solana_address
+        door = ArweaveChainProvider(keypair_path=kp, network="mainnet", rpc_url=solana_address(net))
         try:
-            npm_root_raw = await asyncio.to_thread(
-                _sp.check_output, ["npm", "root", "-g"], timeout=10)
-            npm_root = npm_root_raw.decode().strip()
-        except Exception:
-            npm_root = "/usr/lib/node_modules"
-        try:
-            out = await asyncio.to_thread(
-                _sp.check_output,
-                ["node", "scripts/irys_upload.js", "balance", kp,
-                 "https://api.mainnet-beta.solana.com"],
-                env={**_os.environ, "NODE_PATH": npm_root},
-                timeout=30,
-            )
-            data = _json.loads(out.decode())
+            sol, daily_est = await asyncio.gather(door.balance(), door.price(35 << 20))
         except Exception as e:
-            return _error(f"irys_balance_failed: {e}")
-        sol = float(data.get("balance_readable", 0))
-        daily_est = 0.015  # shrink-daily applied — ~35MB daily + weekly soul amortized
+            return _error(f"deposit_not_readable: {e}")
         days_runway = sol / daily_est if daily_est > 0 else 9999
         if days_runway > 30:
             tier = "green"
@@ -5455,8 +5447,8 @@ async def get_v4_backup_wallet_runway(request: Request):
             tier = "red"
         return _ok({
             "available": True,
-            "irys_sol": round(sol, 6),
-            "daily_est_sol": daily_est,
+            "deposit_sol": round(sol, 6),
+            "daily_est_sol": round(daily_est, 6),
             "days_runway": round(days_runway, 1),
             "tier": tier,
         })

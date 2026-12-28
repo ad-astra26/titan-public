@@ -65,18 +65,14 @@ def test_the_description_of_his_birth_certificate_is_stored_with_his_key(a_birth
     """The certificate (NFT) points at its description, which says how he can be brought back. On mainnet storing it
     needs his key.
     """
-    from titan_hcl.utils import irys_persistent_client
+    from titan_hcl.chain import turbo
     stored = []
 
-    class Daemon:
-        async def upload_data(self, payload, tags=None, **k):
-            stored.append(json.loads(payload))
-            return type("R", (), {"tx_id": "his_description"})()
-
-    async def daemon(keypair_path, rpc_url="", **k):
-        assert len(json.loads(Path(keypair_path).read_text())) == 64
-        return Daemon()
-    monkeypatch.setattr(irys_persistent_client, "get_daemon", daemon)
+    async def upload(self, src, *, tags=None):
+        assert len(json.loads(Path(self._keypair_path).read_text())) == 64
+        stored.append(json.loads(src))
+        return "his_description"
+    monkeypatch.setattr(turbo.Turbo, "upload", upload)
     minted = []
     monkeypatch.setattr("titan_hcl.utils.solana_client.build_mpl_core_create_v1", lambda **k: minted.append(k["uri"]))
     a_birth.nft_for_real()

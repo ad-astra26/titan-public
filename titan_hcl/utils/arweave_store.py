@@ -1,30 +1,26 @@
-"""titan_hcl/utils/arweave_store.py — Permanent storage on Arweave via Irys."""
+"""Permanent storage on Arweave: small documents and files, by the one door
+`titan_hcl/chain/provider.py::ArweaveChainProvider.put`.
+"""
 import json
 import logging
 import os
 import time
 from pathlib import Path
 from typing import Optional
+from titan_hcl.chain.provider import GATEWAYS
 from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
 
 ARWEAVE_GATEWAY = "https://arweave.net"
-_ARWEAVE_GATEWAYS = [
-    "https://gateway.irys.xyz",
-    ARWEAVE_GATEWAY,
-    "https://permagate.io",
-]
 
 
 class ArweaveStore:
-    """Permanent storage on Arweave via Irys REST API."""
+    """Permanent storage on Arweave."""
 
     def __init__(self, keypair_path: str = None, network: str = "devnet"):
-        """Args: keypair_path: Path to Solana keypair JSON (for funding/signing) network: "devnet" or "mainnet" —
-        determines Irys endpoint
-        """
+        'Args: keypair_path: Path to Solana keypair JSON (for funding/signing) network: "devnet" (the local folder) or "mainnet"'
         if network != "devnet" and not keypair_path:
             raise ValueError("on mainnet every upload is signed and paid with a key: keypair_path is missing")
         self._keypair_path = keypair_path
@@ -109,7 +105,7 @@ class ArweaveStore:
             return None
 
         import asyncio
-        for gw in _ARWEAVE_GATEWAYS:
+        for gw in GATEWAYS:
             for attempt in range(3):
                 try:
                     async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
@@ -130,7 +126,7 @@ class ArweaveStore:
                     logger.warning("[ArweaveStore] %s fetch error: %s — retry/next", gw, e)
                     await asyncio.sleep(min(8.0, 0.5 * (2 ** attempt)))
         logger.error("[ArweaveStore] Fetch %s FAILED across all gateways %s",
-                     tx_id[:16], _ARWEAVE_GATEWAYS)
+                     tx_id[:16], GATEWAYS)
         return None
 
     async def fetch_to_file(self, tx_id: str, dest_path: str) -> bool:
@@ -150,7 +146,7 @@ class ArweaveStore:
                 return True
             return False
 
-        for gw in _ARWEAVE_GATEWAYS:
+        for gw in GATEWAYS:
             for attempt in range(3):
                 try:
                     async with httpx.AsyncClient(timeout=300, follow_redirects=True) as client:
@@ -172,7 +168,7 @@ class ArweaveStore:
                     logger.warning("[ArweaveStore] %s stream error: %s — retry/next", gw, e)
                     await asyncio.sleep(min(8.0, 0.5 * (2 ** attempt)))
         logger.error("[ArweaveStore] Stream-fetch %s FAILED across all gateways %s",
-                     tx_id[:16], _ARWEAVE_GATEWAYS)
+                     tx_id[:16], GATEWAYS)
         return False
 
     async def fetch_json(self, tx_id: str) -> Optional[dict]:

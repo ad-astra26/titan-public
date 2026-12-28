@@ -392,7 +392,7 @@ def _render_art(orchestrator, row: dict, bundle: dict, target_day: str) -> None:
 
 def _build_chain_provider(config: dict):
     """Construct the data-plane ChainProvider for the Arweave upload from config (a seam — monkeypatched in tests).
-    Devnet → local pseudo-tx; mainnet → Irys.
+    Devnet → local pseudo-tx; mainnet → Arweave.
     """
     net = get_params("network") or {}
     from titan_hcl.chain.provider import ArweaveChainProvider
