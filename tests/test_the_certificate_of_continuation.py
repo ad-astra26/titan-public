@@ -50,7 +50,7 @@ def test_from_any_of_his_addresses_the_whole_line_is_found(world):
     for start in (one, two, three):
         got = line(chain, start)
         assert [x.address for x in got.chapters] == [str(k.pubkey()) for k in (one, two, three)]
-        assert got.chapters[0].ended_by == first and got.chapters[0].document["reason"].startswith("A part") and got.chapters[2].ended_by is None
+        assert got.chapters[0].ended_by == first and got.chapters[0].document["reason"].startswith("His maker wanted") and got.chapters[2].ended_by is None
     assert c.open_old_key(bytes(two), got.chapters[0].document) == bytes(one)
 
 
