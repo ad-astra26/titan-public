@@ -1362,10 +1362,17 @@ async def _rpc_post(rpc_url: str, method: str, params: list) -> dict:
 
 
 def is_confirmed(confirmation_status) -> bool:
-    """Is a transaction with this `confirmation_status` in the chain for good (confirmed or final)? Compares values,
-    not their names as text.
+    """Is a transaction with this status in the chain for good (confirmed or final)? The status comes in two forms:
+    as a value of the `solders` library, or as the word in the server's own answer (`confirmationStatus`).
+    Anything else is an error, not a "no".
     """
     from solders.transaction_status import TransactionConfirmationStatus as Status
+    if confirmation_status is None:
+        return False
+    if isinstance(confirmation_status, str):
+        confirmation_status = {"processed": Status.Processed, "confirmed": Status.Confirmed, "finalized": Status.Finalized}[confirmation_status]
+    if not isinstance(confirmation_status, Status):
+        raise TypeError(f"not a confirmation status: {confirmation_status!r}")
     return confirmation_status in (Status.Confirmed, Status.Finalized)
 
 
