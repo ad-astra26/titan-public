@@ -14,11 +14,11 @@ def born(chain, titan, maker):
     return chain.memo(f"TITAN|GENESIS|name=Luna|maker={maker.pubkey()}|dna=b9d6|date=2026-04-06", titan)
 
 
-def goes_on(chain, n, old, new, maker, signers=None, maker_after=None, change=None):
+def goes_on(chain, n, old, new, maker, signers=None, maker_after=None, change=None, birth=None):
     body = c.document(number=n, name="Luna", old_address=str(old.pubkey()), new_address=str(new.pubkey()), maker=str(maker.pubkey()),
                       maker_after=str((maker_after or maker).pubkey()), date="2026-12-28", reason="His maker wanted a new key for him.",
                       follows="birth", history_until=asyncio.run(chain.history(str(old.pubkey())))[0][0], memory={"root": "ab" * 32, "blocks": 7}, key_part="tx", vault="v",
-                      old_key=c.seal_old_key(bytes(new), bytes(old)))
+                      old_key=c.seal_old_key(bytes(new), bytes(old)), birth=birth or {})
     text = c.note(body, chain.store(body))
     if change:
         text = change(text)

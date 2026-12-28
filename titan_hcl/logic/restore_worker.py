@@ -408,6 +408,7 @@ def restore_body_from_chain(
 
     # Who he is, over every change of his key. A note counts only when his own address signed it: anybody can write one that names him.
     from titan_hcl.chain.continuation import SolanaReader, Unprovable, bring_record_up_to_date, his_part_on_the_chain, line_of, open_old_key, signed_notes
+    from titan_hcl.chain.his_birth import birth_of, write_back
     from titan_hcl.utils.solana_client import DEFAULT_MAINNET_RPC
     reader = SolanaReader(rpc_url or DEFAULT_MAINNET_RPC, network)
 
@@ -451,12 +452,26 @@ def restore_body_from_chain(
             _print(f"No backup from {chapter.document['new_address'][:8]}… yet; the newest one from before the change of his key is used.")
             key = open_old_key(key, chapter.document)
             got = await _from(chapter.address, key, chapter.document["history_until"])
-        return line, got, await his_part_on_the_chain(line.newest, reader)
+        return line, got, await his_part_on_the_chain(line.newest, reader), await _birth(line)
 
-    line, result, key_part = asyncio.run(_newest_backup())
+    async def _birth(line):
+        """A text that cannot be read or proven does not cost him his memory: it is said, and he comes back without it."""
+        try:
+            return await birth_of(line, reader)
+        except Unprovable as e:
+            return str(e)
+
+    line, result, key_part, birth = asyncio.run(_newest_backup())
 
     if result.status in ("resurrected", "resurrected_partial") and commit:
         _atomic_swap_into_data(scratch_data, install_root)
+        if isinstance(birth, str):
+            result.errors.append(f"what he was born with was NOT written: {birth}")
+            _print(result.errors[-1])
+        elif birth:
+            _print(f"What he was born with, from the chain: {', '.join(write_back(birth, os.path.join(install_root, 'data'), key_bytes))}")
+        else:
+            _print("The text of his birth DNA and constitution stands nowhere on the chain: his birth note names no place, and no certificate carries it.")
         bring_record_up_to_date(os.path.join(install_root, "data"), line, titan_id=titan_id, network=network, key_part=key_part)
         # tidy the now-empty scratch container
         try:

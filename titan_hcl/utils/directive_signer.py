@@ -29,29 +29,28 @@ def sign_directives(
     constitution_path: str = CONSTITUTION_PATH,
     signature_file: str = SIGNATURE_FILE,
     keypair_path: str = None,
+    *,
+    key: bytes = None,
 ) -> dict:
-    """Sign the constitution and store the signature file."""
+    """Fingerprint of the constitution, signed with his key (over the hex text of the fingerprint, kept as hex), into
+    the signature file.
+    """
     directive_hash = compute_constitution_hash(constitution_path)
-
     sig_data = {
         "hash": directive_hash,
-        "constitution_path": constitution_path,
+        "constitution_path": os.path.basename(constitution_path),
         "signed_at": time.time(),
         "signed_at_iso": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "ed25519_signature": None,
     }
-
-    # Ed25519 signature if keypair available
-    if keypair_path and os.path.exists(keypair_path):
-        try:
-            from titan_hcl.utils.crypto import sign_solana_payload
-            signature = sign_solana_payload(directive_hash.encode(), keypair_path)
-            sig_data["ed25519_signature"] = signature
-            logger.info("[DirectiveSigner] Constitution signed with Ed25519")
-        except Exception as e:
-            logger.warning("[DirectiveSigner] Ed25519 signing failed: %s", e)
-            sig_data["ed25519_signature"] = None
-    else:
-        sig_data["ed25519_signature"] = None
+    if key is None and keypair_path and os.path.exists(keypair_path):
+        with open(keypair_path) as f:
+            key = bytes(json.load(f))
+    if key is not None:
+        from solders.keypair import Keypair
+        signer = Keypair.from_bytes(key)
+        sig_data.update(ed25519_signature=bytes(signer.sign_message(directive_hash.encode())).hex(), signer_pubkey=str(signer.pubkey()))
+        logger.info("[DirectiveSigner] Constitution signed with Ed25519")
 
     # Write signature file atomically
     os.makedirs(os.path.dirname(signature_file) or ".", exist_ok=True)
@@ -167,10 +166,11 @@ def ensure_signed(
     if verify_directives(constitution_path, signature_file):
         with open(signature_file) as f:
             sig_data = json.load(f)
-        logger.info("[DirectiveSigner] Constitution verified (signed %s)",
-                    sig_data.get("signed_at_iso", "?"))
-        return sig_data
+        if sig_data.get("ed25519_signature") or not (keypair_path and os.path.exists(keypair_path)):
+            logger.info("[DirectiveSigner] Constitution verified (signed %s)",
+                        sig_data.get("signed_at_iso", "?"))
+            return sig_data
 
-    # Not signed or hash changed — (re)sign
+    # Not signed, hash changed, or only a fingerprint without his signature — (re)sign
     logger.info("[DirectiveSigner] Signing constitution...")
     return sign_directives(constitution_path, signature_file, keypair_path)

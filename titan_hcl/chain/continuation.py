@@ -40,7 +40,7 @@ class Chapter:
 class Line:
     chapters: list[Chapter]
     maker: Optional[str]                                                     # who may sign the next one
-    birth: dict = field(default_factory=dict)                                # his birth note: tx, name, maker
+    birth: dict = field(default_factory=dict)                                # his birth note: tx, name, maker, text
 
     @property
     def newest(self) -> str:
@@ -50,14 +50,15 @@ class Line:
 # ── the form ──
 
 def document(*, number: int, name: str, old_address: str, new_address: str, maker: str, maker_after: str, date: str, reason: str, follows: str,
-             history_until: str, memory: dict, key_part: str, vault: str, old_key: str) -> bytes:
+             history_until: str, memory: dict, key_part: str, vault: str, old_key: str, birth: dict) -> bytes:
     """The text of the certificate. `history_until`: the last transaction of the old address that still counts as
     his. `old_key`: sealed with the new one, so that with the new key everything from before can still be opened.
+    `birth`: what he was born with (`his_birth.text_of`).
     """
     return json.dumps({
         "what": WHAT, "format": 1, "number": number, "name": name, "old_address": old_address, "new_address": new_address, "maker": maker,
         "maker_after": maker_after, "date": date, "reason": reason, "follows": follows, "history_until": history_until, "memory": memory,
-        "key_part": key_part, "vault": vault, "old_key": old_key}, ensure_ascii=False, indent=1).encode()
+        "key_part": key_part, "vault": vault, "old_key": old_key, "birth": birth}, ensure_ascii=False, indent=1).encode()
 
 
 def note(body: bytes, name_on_arweave: str) -> str:
@@ -118,7 +119,7 @@ async def _birth(address: str, history: list[tuple[str, str]], chain: Reader) ->
             found = next(((m.group(1), t) for t in texts if (m := _BIRTH.match(t))), None)
             if address in signers and found is not None:
                 name = re.search(r"\|name=([^|]+)", found[1])
-                return {"tx": sig, "maker": found[0], "name": name[1] if name else ""}
+                return {"tx": sig, "maker": found[0], "name": name[1] if name else "", "text": found[1]}
     return None
 
 
@@ -273,8 +274,8 @@ def bring_record_up_to_date(data_dir: str, line: Line, *, titan_id: str = "", ne
     if not record and not line.birth or record.get("titan_pubkey") == line.newest and len(record.get("continuations") or []) == len(past):
         return False
     first = line.chapters[0].address
-    if not record:
-        record = {"titan_pubkey": first, "titan_id": titan_id, "name": line.birth["name"], "network": network, "genesis_tx": line.birth["tx"], "read_from": "his own notes on the chain"}
+    if not record.get("titan_pubkey"):                                       # new, or only the addresses of his birth so far
+        record = {**record, "titan_pubkey": first, "titan_id": titan_id, "name": line.birth["name"], "network": network, "genesis_tx": line.birth["tx"], "read_from": "his own notes on the chain"}
     if past:
         record.setdefault("born_with", {"titan_pubkey": first, **{k: record[k] for k in ("shard3_tx", "vault_pda") if record.get(k)}})
         record["continuations"] = [{"number": c.document["number"], "certificate_tx": c.ended_by, **{k: c.document[k] for k in ("date", "reason", "old_address", "new_address")}} for c in past]

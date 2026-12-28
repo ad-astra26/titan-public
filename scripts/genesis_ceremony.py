@@ -336,14 +336,19 @@ def build_art_memo(titan_pubkey: str, art_hash: str) -> str:
     return f"TITAN:ART|pubkey={titan_pubkey[:16]}|art={art_hash[:16]}"
 
 
-def build_genesis_memo(titan_pubkey: str, maker: str, nft_address: str,
-                       art_hash: str) -> str:
-    """The dedicated genesis_tx identity memo — the identity anchor (DISTINCT from shard3_tx and from the art memo).
-    Links pubkey + maker + nft + art.
+def build_genesis_memo(titan_pubkey: str, maker: str, nft_address: str, art_hash: str, *, name: str = "", birth: str = "", dna: str = "", constitution: str = "") -> str:
+    """The birth note: who he is, who his maker is, and where the text of his birth stands (`birth`: its id on
+    Arweave) with the full fingerprints of his DNA and constitution. He signs it, so it is what a recovery trusts
+    (his_birth.py). Not Shard-3's note.
     """
-    return (f"TITAN:GENESIS|pubkey={titan_pubkey[:16]}|"
-            f"maker={maker or ''}|nft={(nft_address or '')[:16]}|"
-            f"art={(art_hash or '')[:16]}")
+    said = {"pubkey": titan_pubkey[:16], "name": name.replace("|", " ").replace("=", " ")[:40], "maker": maker or "", "nft": nft_address or "", "art": (art_hash or "")[:16],
+            "birth": birth, "dna": dna if birth else "", "dir": constitution if birth else ""}
+    return "TITAN:GENESIS|" + "|".join(f"{k}={v}" for k, v in said.items() if v or k in ("pubkey", "maker", "nft", "art"))
+
+
+def _name_on_arweave(uri: str) -> str:
+    name = (uri or "").rsplit("/", 1)[-1].removesuffix(".data")
+    return name if name != SIMULATED_TX else ""
 
 
 def store_shard3_onchain(net_config: dict, keypair, encrypted_shard3: bytes, *,
@@ -724,7 +729,8 @@ def main():
         # Dedicated identity memo — DISTINCT from shard3_tx and the
         # art memo. Links pubkey + maker + nft + art into one identity anchor.
         genesis_tx = _send_memo(net_config, keypair, build_genesis_memo(
-            titan_pubkey, inputs["maker"], nft_address, art_hash), simulate=simulate)
+            titan_pubkey, inputs["maker"], nft_address, art_hash, name=inputs["name"], birth=_name_on_arweave(nft_uri),
+            dna=inputs["birth_dna_sha"], constitution=inputs["constitution_sha"]), simulate=simulate)
         print(f"  genesis_tx: {genesis_tx or 'deferred'}")
 
     print_phase(8, "Genesis Record")

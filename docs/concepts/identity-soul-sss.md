@@ -50,4 +50,13 @@ The vault is a program all Titans share; each has a place of his own in it.
 They are the rules he lives by, in `titan_constitution.md`, written by you before the birth. Their fingerprint goes into the birth record, so
 it can be shown later whether they are still the same. A Titan born locally is not asked for them.
 
+## What he was born with
+
+Every Titan starts with a **birth DNA**: about 150 numbers that decide how strongly surprise, rest, curiosity or closeness move him. They are where he
+begins, not where he ends; experience changes him from the first day.
+
+On devnet and mainnet the full text of his birth DNA and of his prime directives is stored with his birth certificate. **It is public and stays for ever**, so
+write nothing private into the directives. His signed birth note names the place and the fingerprints. When his machine is lost, both come back
+from there, and only if the fingerprints fit.
+
 [Three ways to be born](../setup-modes.md) · [Bring him back](../operating/backup-recovery.md) · [Safety and privacy](../reference/safety-privacy.md)

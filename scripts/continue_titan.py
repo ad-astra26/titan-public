@@ -148,6 +148,7 @@ class Change:
         self.key_file, self.state_file = self.folder / "new_key.json", self.folder / "state.json"
         self.now = self.data / "titan_identity_keypair.json"
         self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+        self.birth_is_lost = False
 
     def _remember(self, **what) -> None:
         self.state.update(what)
@@ -238,11 +239,16 @@ class Change:
 
         old_vault, new_vault = (derive_vault_pda(k.pubkey())[0] for k in (old, new))
         if not s.get("document"):
+            from titan_hcl.chain.his_birth import birth_of, text_of
+            birth = await birth_of(line, self.net.reader) or text_of(str(self.data), line)
+            lost = [what for what, k in (("birth DNA (data/birth_dna_snapshot.json)", "birth_dna"), ("constitution (titan_constitution.md)", "constitution_text")) if not birth.get(k)]
+            if lost and not self.birth_is_lost:
+                raise Stop(f"the certificate would stand for ever without his {' and his '.join(lost)}. Put the file back; when it is lost for good, add --birth-is-lost")
             history = await self.net.reader.history(s["old"])
             body = C.document(
                 number=s["number"], name=s["name"], old_address=s["old"], new_address=s["new"], maker=s["maker"], maker_after=s["maker"], date=time.strftime("%Y-%m-%d", time.gmtime()),
                 reason=s["reason"], follows=s["follows"], history_until=history[0][0], memory=memory_fingerprint(self.data), key_part=s["part_tx"], vault=str(new_vault),
-                old_key=C.seal_old_key(bytes(new), bytes(old)))
+                old_key=C.seal_old_key(bytes(new), bytes(old)), birth=birth)
             if C.open_old_key(bytes(new), json.loads(body)) != bytes(old):
                 raise Stop("the sealed old key does not open")
             _write(self.folder / "certificate.json", body)
@@ -360,6 +366,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--data", default="data")
     p.add_argument("--reason", default="", help="prepare: one or two plain sentences, public for ever")
     p.add_argument("--maker-keypair", default="", help="certify: a file with the maker's key (for the test network)")
+    p.add_argument("--birth-is-lost", action="store_true", help="certify: the texts he was born with exist nowhere any more")
     a = p.parse_args(argv)
     if a.step == "prepare" and len(a.reason) < 20:
         p.error("--reason: say in plain words why; it stands in the certificate")
@@ -372,6 +379,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         if a.step == "prepare":
             await him.prepare(a.reason)
         elif a.step == "certify":
+            him.birth_is_lost = a.birth_is_lost
             if not a.maker_keypair:
                 raise Stop("--maker-keypair is missing: signing with a wallet program is not built yet")
             maker = _keypair(Path(a.maker_keypair))

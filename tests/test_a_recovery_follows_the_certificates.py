@@ -43,7 +43,7 @@ class World:
         monkeypatch.chdir(tmp_path)
         os.makedirs("data/timechain")
         self.key, self.part = self.new_key()
-        self.chain.memo(f"[x] TITAN|GENESIS|name=Luna|maker={self.maker.pubkey()}|dna=b9"[4:], self.key)
+        self.chain.memo(f"TITAN|GENESIS|name=Luna|maker={self.maker.pubkey()}", self.key)
         Path("data/words.json").write_text("{}")
 
     def new_key(self):
