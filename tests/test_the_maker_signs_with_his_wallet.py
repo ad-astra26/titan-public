@@ -78,11 +78,12 @@ def through_the_browser(change, maker, *, answers=(), addresses=(), wait=0, watc
             await asyncio.wait({work, url}, return_when=asyncio.FIRST_COMPLETED)
             if not url.done():
                 await work
+            await page.expose_function("heard", lambda line: said.append(line) if line else None)
             await page.goto(await url)
+            await page.evaluate("""() => { const p = document.getElementById("say"); heard(p.textContent);       // every word of the page, however short it stands
+                new MutationObserver(() => heard(p.textContent)).observe(p, { childList: true, characterData: true, subtree: true }); }""")
             for _ in range(400):
                 line = await page.inner_text("#say")
-                if line and line != (said[-1] if said else ""):
-                    said.append(line)
                 if watch:
                     await watch(page, line)
                 if line.startswith("Done.") or work.done():
