@@ -72,12 +72,14 @@ def test_closing_from_its_own_thread_does_not_wait_for_itself(client):
 
 
 def test_closing_while_nobody_answers(canonical_cfg, caplog, monkeypatch):  # noqa: F811
-    """No daemon: the client is still knocking when it is closed."""
+    """No daemon: the client is still knocking when its start is given up, and closes itself. Nobody else could:
+    nobody has it.
+    """
     monkeypatch.setattr(threading.Event, "wait", lambda self, timeout=None, _w=threading.Event.wait: _w(self, 0.3))
-    with pytest.raises(Exception, match="failed to start"):
+    with pytest.raises(Exception, match="failed to start") as failed:           # `failed` keeps the client, so that it can be looked at
         InnerMemoryWriterClient(canonical_cfg, caller_name="nobody")
     monkeypatch.undo()
-    client = next(o for o in gc.get_objects() if isinstance(o, InnerMemoryWriterClient) and o._thread.is_alive()
-                  and o._cfg is canonical_cfg)
-    client.close()
+    client = next(o for o in gc.get_objects() if isinstance(o, InnerMemoryWriterClient) and o._cfg is canonical_cfg)
+    assert failed and client._closed
+    client._thread.join(timeout=10)
     assert not client._thread.is_alive() and "loop crashed" not in caplog.text, caplog.text

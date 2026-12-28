@@ -155,7 +155,8 @@ def test_a_lesson_leaves_a_meaning_and_only_a_dream_and_a_right_answer_make_it_l
     assert (expected in ("still", "silent"), answer, right, how) == (True, expected, 1, "meaning")
     assert _row(db, "SELECT passed, state FROM lessons") == (1, "taught")
     assert _row(db, "SELECT confidence FROM vocabulary WHERE word='quiet'")[0] == pytest.approx(before + 0.3 * (1 - before))
-    assert any("YES" in str(m["payload"]["msl_signals"]) for m in list(sent.queue) if m["type"] == bus.TEACHER_SIGNALS)
+    # the row is written first, the message is sent after it
+    assert wait(lambda: any("YES" in str(m["payload"]["msl_signals"]) for m in list(sent.queue) if m["type"] == bus.TEACHER_SIGNALS))
 
 
 def test_a_wrong_answer_brings_a_new_lesson_at_once_unless_the_days_calls_are_used_up(running, monkeypatch):
