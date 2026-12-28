@@ -60,10 +60,14 @@ def _imw_client_for_db(realpath_db: str):
     """Return a writer client for the IMW-owned DB at `realpath_db` (its cfg carries the right per-DB `socket_path` →
     the correct daemon), or None if it can't be resolved (caller falls back to a read-conn backup).
     """
-    from titan_hcl.persistence.writer_client import get_client
+    from titan_hcl.persistence.writer_client import WriterError, get_client
     for key, cfg in _iter_persistence_sections():
         if os.path.realpath(cfg.db_path) == realpath_db:
-            return get_client(f"backup_snapshot_{key}", cfg=cfg)
+            try:
+                return get_client(f"backup_snapshot_{key}", cfg=cfg)
+            except WriterError as e:
+                logger.warning("[sqlite_snapshot] the writer of %s does not answer: %s", realpath_db, e)
+                return None
     return None
 
 

@@ -120,6 +120,7 @@ class InnerMemoryWriterClient:
                                           daemon=True)
         self._thread.start()
         if not self._started.wait(timeout=5.0):
+            self.close()        # nobody will hold this client, so its thread must not go on trying
             raise WriterError("IMW client loop thread failed to start")
 
     def _loop_main(self) -> None:
