@@ -356,7 +356,8 @@ def bring_record_up_to_date(data_dir: str, line: Line, *, titan_id: str = "", ne
     if past:
         record.setdefault("born_with", {"titan_pubkey": first, **{k: record[k] for k in ("shard3_tx", "vault_pda") if record.get(k)}})
         record["continuations"] = [{"number": c.document["number"], "certificate_tx": c.ended_by, **{k: c.document[k] for k in ("date", "reason", "old_address", "new_address")}} for c in past]
-        record.pop("shard3_encrypted_hex", None)
+        for part in ("shard2_hex", "shard3_encrypted_hex"):                      # parts of the old key
+            record.pop(part, None)
     vault = derive_vault_pda(Pubkey.from_string(line.newest))
     record.update(titan_pubkey=line.newest, maker=line.maker or record.get("maker", ""), shard3_tx=past[-1].document["key_part"] if past else key_part, vault_pda=str(vault[0]) if vault else "")
     tmp = path + ".tmp"

@@ -106,6 +106,18 @@ def _all(change, sign):
     asyncio.run(change().switch())
 
 
+def test_the_part_of_the_old_key_leaves_an_old_birth_record(him):
+    """Beside a new address it would be taken for the part of the new key, and refused at every later look."""
+    from titan_hcl.utils.own_key_part import move_out_of_record
+    change, _net, _chain, _old, _maker, _seen, sign, data = him
+    part, record = load_part(data), json.loads((data / "genesis_record.json").read_text())
+    (data / "own_key_part.enc").unlink()
+    (data / "genesis_record.json").write_text(json.dumps({**record, "shard2_hex": part.hex()}))
+    _all(change, sign)
+    assert part.hex() not in (data / "genesis_record.json").read_text() and move_out_of_record(data) is False
+    assert load_part(data) not in (None, part) and part.hex() in (data / "continuation/before/genesis_record.json").read_text()
+
+
 def test_the_whole_change(him):
     change, net, chain, old, maker, seen, sign, data = him
     _all(change, sign)
