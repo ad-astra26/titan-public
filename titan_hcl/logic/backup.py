@@ -1592,9 +1592,7 @@ class RebirthBackup:
         for tp in tarball_paths:
             if not tp or not os.path.exists(tp):
                 continue
-            with open(tp, "rb") as f:
-                data = f.read()
-            with unpack_event_tarball(data) as unpacked:
+            with unpack_event_tarball(tp) as unpacked:          # from disk: a full backup is 7 GB when it is open
                 for fm in unpacked.files:
                     arc = fm.get("arc_name")
                     if not arc:
@@ -1607,10 +1605,8 @@ class RebirthBackup:
                     if parent:
                         os.makedirs(parent, exist_ok=True)
                     if mode == "full":
-                        payload = unpacked.get_patch_bytes(arc)  # full bytes (sha-verified)
                         tmp = dst + ".tmp"
-                        with open(tmp, "wb") as out:
-                            out.write(payload)
+                        unpacked.stream_member_to(arc, tmp)     # in pieces, sha-verified
                         os.replace(tmp, dst)
                     else:
                         # incremental diff — apply onto the mirror's prior bytes.

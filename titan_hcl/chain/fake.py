@@ -49,8 +49,8 @@ class FakeChainProvider(ChainProvider):
     # ── TRUST plane (minimal; for tests) ──
     async def commit_memo(self, memo_text: str, *, state_root: Optional[str] = None,
                           sovereignty_bp: Optional[int] = None) -> Optional[str]:
-        sig = "fakesig_" + hashlib.sha256(
-            (memo_text + (state_root or "")).encode()).hexdigest()[:40]
+        # looks like a real signature: the next memo quotes its beginning, and a reader refuses what is not base58
+        sig = "sig" + hashlib.sha256((memo_text + (state_root or "")).encode()).hexdigest()[:40].replace("0", "Z")
         self._memos[sig] = memo_text
         self._memo_order.append(sig)
         return sig

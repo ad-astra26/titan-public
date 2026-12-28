@@ -56,7 +56,7 @@ def _ship(his, chain, tmp_path):
         return await chain.put(path, tags=tags)
     p, t = _specs()
     return asyncio.run(pipeline.run_unified_event(
-        titan_id="luna", manifest=UnifiedManifest("luna", base_dir=str(tmp_path / "m")), personality_specs=p, timechain_specs=t, arweave_uploader=upload,
+        titan_id="luna", manifest=UnifiedManifest.load(titan_id="luna", base_dir=str(tmp_path / "m")), personality_specs=p, timechain_specs=t, arweave_uploader=upload,
         zk_committer=commit, lock=his.backup_lock(), scratch_dir=str(tmp_path / "scratch")))
 
 
@@ -143,3 +143,41 @@ def test_there_is_no_setting_that_opens_a_backup():
     schema = (ROOT / "titan_hcl/config_schema.toml").read_text()
     example = tomllib.loads((ROOT / "titan_hcl/config.toml.example").read_text())
     assert "encryption" not in schema and not [k for k in example["backup"] if "encrypt" in k]
+
+
+@pytest.mark.parametrize("trouble", ["cannot be fetched", "cannot be read", "busy once"])
+def test_a_recovery_that_misses_the_newest_day_does_not_call_itself_complete(his, tmp_path, monkeypatch, trouble):
+    """The last note of a chain can be missing without breaking the chain, so nothing else would show it."""
+    me, key, chain = his
+    monkeypatch.setattr("titan_hcl.logic.restore_worker.WAIT_S", 0)
+    assert _ship(me, chain, tmp_path).status == "shipped"
+    first_day = set(chain._memos)
+    Path("data/memory.txt").write_bytes(b"a new day")
+    r = _ship(me, chain, tmp_path)
+    assert r.status == "shipped" and r.event_type == "incremental", r.errors
+    newest = next(s for s, m in chain._memos.items() if s not in first_day and ";tier=PT;" in m)
+    asked = []
+
+    async def read(sig):
+        if sig in first_day:
+            return chain._memos[sig]
+        asked.append(sig)
+        if trouble == "cannot be read" and sig == newest:
+            return chain._memos[sig].replace("typ=I", "typ=X")
+        if trouble == "cannot be fetched" or (trouble == "busy once" and asked.count(sig) == 1):
+            raise RuntimeError("429")
+        return chain._memos[sig]
+
+    async def back(**k):
+        return await resurrect_from_chain(
+            titan_id="luna", keypair_bytes=bytes(key), titan_pubkey=str(key.pubkey()), sig_lister=lambda: chain.list_memos(""), memo_fetcher=read,
+            arweave_fetch=chain.get_bytes, arweave_fetch_to_file=chain.get_to_file, arc_to_target=lambda c, a: str(tmp_path / "back" / a), scratch_dir=str(tmp_path / "s3"), **k)
+    got = asyncio.run(back())
+    if trouble == "busy once":
+        assert got.status == "resurrected" and (tmp_path / "back/memory.txt").read_bytes() == b"a new day"
+        return
+    assert got.status == "halted" and got.halt_reason == "notes_unread" and not (tmp_path / "back").exists(), got
+    assert newest[:12] in " ".join(got.errors)
+    if trouble == "cannot be fetched":
+        assert asyncio.run(back(best_effort=True)).status == "resurrected_partial", "on purpose it goes on, and says that something is missing"
+        assert (tmp_path / "back/memory.txt").read_bytes() == WORDS * 4000

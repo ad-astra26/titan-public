@@ -28,6 +28,7 @@ MemoFetcher = Callable[[str], Awaitable[Optional[str]]]   # sig -> memo text or 
 ArweaveFetch = Callable[[str], Awaitable[bytes]]     # tx_id -> tarball bytes
 ArcToTarget = Callable[[str, str], str]              # (component, arc_name) -> abs path
 
+HALT_NOTES_UNREAD = "notes_unread"
 HALT_NO_CHAIN = "no_v3_chain_on_wallet"
 HALT_NO_BASELINE = "no_baseline_in_chain"
 HALT_BROKEN_CHAIN = "broken_prev_chain"
@@ -38,6 +39,9 @@ HALT_MODE_B_DECRYPT_FAILED = "mode_b_decrypt_failed"
 HALT_APPLY_FAILED = "apply_failed"
 
 _TIER_COMPONENT = {"PT": "personality", "TC": "timechain", "SL": "soul"}
+
+
+WAIT_S = 1.0        # unit of the pauses between tries to read a note
 
 
 @dataclass
@@ -90,18 +94,22 @@ async def resurrect_from_chain(
     # ── 1. walk the wallet's signature history, decode v=3 memos ──────────────
     log(f"Walking Solana signature history for {titan_id} ({titan_pubkey[:8]}…)")
     sigs = await sig_lister()
+    unread: list[str] = []
     decoded: list[tuple] = []   # (sig, parsed_memo, tx_id)
     for sig in sigs:
-        try:
-            memo = await memo_fetcher(sig)
-        except Exception as e:
-            out.errors.append(f"memo fetch failed for {sig[:12]}: {e}")
-            continue
-        if not memo:
-            continue
-        parsed = parse_v3_memo(memo)
+        memo, why = None, None
+        for pause in (0, 1, 4, 10):
+            await asyncio.sleep(pause * WAIT_S)
+            try:
+                memo, why = await memo_fetcher(sig), None
+                break
+            except Exception as e:
+                why = f"{type(e).__name__}: {e}"
+        parsed = parse_v3_memo(memo) if memo else None
         if parsed is None:
-            continue  # v=2 / non-backup memo — skip
+            if why or (memo or "").startswith("v=3;"):
+                unread.append(f"note {sig[:12]} on the chain: {why or 'is a backup note, but cannot be understood'}")
+            continue  # no note, or one that is not about a backup
         try:
             tx_id = read_url(parsed, url_key)
         except Exception as e:
@@ -113,6 +121,15 @@ async def resurrect_from_chain(
                 return out
             continue
         decoded.append((sig, parsed, tx_id))
+
+    out.errors += unread
+    if unread and not best_effort:
+        out.status = "halted"
+        out.halt_reason = HALT_NOTES_UNREAD
+        out.errors.append(
+            f"{len(unread)} note(s) could not be read, and one of them may be the newest backup: the recovery would bring back an older day. "
+            "Try again, best with a better RPC address (--rpc-url); --best-effort goes on without them.")
+        return out
 
     if not decoded:
         out.status = "halted"
@@ -332,7 +349,10 @@ async def resurrect_from_chain(
     # NET skips: only files never overwritten by a later full-ship remain.
     out.skipped_files = sorted(f"{ev}:{path}" for path, ev in net_skipped.items())
 
-    if out.skipped_files:
+    if unread and not out.skipped_files:
+        out.status = "resurrected_partial"
+        log(f"✓ Resurrection PARTIAL — {len(unread)} note(s) on the chain could not be read; a newer day may be missing → {scratch_dir}")
+    elif out.skipped_files:
         out.status = "resurrected_partial"
         log(f"✓ Resurrection PARTIAL — {out.events_applied} events, "
             f"{out.components_applied} components; {len(out.skipped_files)} file(s) "
