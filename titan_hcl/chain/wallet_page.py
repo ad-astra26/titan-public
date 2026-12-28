@@ -76,20 +76,20 @@ class WalletPage:
         way = f"/{self._secret}/"
         # another website can make a browser call this port, under its own name; it does not know the secret, and its name is not ours
         if h.headers.get("host") not in (f"localhost:{self.port}", f"127.0.0.1:{self.port}") or not h.path.startswith(way):
-            return self._send(h, 404, b"", "text/plain")
+            return self._reply(h, 404, b"", "text/plain")
         what = h.path[len(way):]
         try:
             if body is None and what == "":
                 nonce = secrets.token_urlsafe(16)
                 facts = {"address": self.address, "network": self.network, "title": self.title, "shown": self.shown}
                 html = PAGE.read_text(encoding="utf-8").replace("{{nonce}}", nonce).replace("{{facts}}", json.dumps(facts, ensure_ascii=False).replace("<", "\\u003c"))
-                return self._send(h, 200, html.encode(), "text/html; charset=utf-8", nonce)
+                return self._reply(h, 200, html.encode(), "text/html; charset=utf-8", nonce)
             if body is None and what == "state":
                 return self._json(h, self._state)
             if body is not None and what in ("transaction", "signed"):
                 work = self._make() if what == "transaction" else self._take(base64.b64decode(json.loads(body)["transaction"], validate=True))
                 return self._json(h, asyncio.run_coroutine_threadsafe(work, self._loop).result(60))
-            self._send(h, 404, b"", "text/plain")
+            self._reply(h, 404, b"", "text/plain")
         except Exception as e:  # noqa: BLE001 — the person at the page has to read it
             self._json(h, {"error": str(e) or type(e).__name__})
 
@@ -115,10 +115,10 @@ class WalletPage:
         return {"ok": True}
 
     def _json(self, h, what: dict) -> None:
-        self._send(h, 200, json.dumps(what, ensure_ascii=False).encode(), "application/json")
+        self._reply(h, 200, json.dumps(what, ensure_ascii=False).encode(), "application/json")
 
     @staticmethod
-    def _send(h, code: int, body: bytes, kind: str, nonce: str = "") -> None:
+    def _reply(h, code: int, body: bytes, kind: str, nonce: str = "") -> None:
         h.send_response(code)
         for k, v in {"content-type": kind, "content-length": str(len(body)), "cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
                      "content-security-policy": NO_FOREIGN_CODE.format(nonce or "none")}.items():
