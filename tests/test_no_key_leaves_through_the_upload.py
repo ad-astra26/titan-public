@@ -52,7 +52,8 @@ def his(tmp_path, monkeypatch):
 def _packed(content: bytes) -> bytes:
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w") as tar:
-        for name, body in (("a.bin", os.urandom(300_000)), ("b.txt", content)):
+        text = b"".join(b"on day %d he read, slept and wrote %d words\n" % (n, n * 7) for n in range(4000))
+        for name, body in (("a.bin", os.urandom(300_000)), ("b.txt", text + content + text)):
             info = tarfile.TarInfo(name)
             info.size = len(body)
             tar.addfile(info, io.BytesIO(body))
@@ -89,6 +90,7 @@ def test_his_key_and_his_part_are_refused_in_every_form(his, form, what, network
 def test_it_is_found_inside_a_packed_backup(his, as_file, tmp_path):
     _key, parts, arrived = his
     packed = _packed(parts[1].hex().encode())
+    assert parts[1].hex().encode() not in packed, "packed, it cannot be seen from outside"
     src = packed
     if as_file:
         src = str(tmp_path / "event.tar.zst")
