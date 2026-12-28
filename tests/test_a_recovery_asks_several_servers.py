@@ -63,11 +63,17 @@ def test_a_server_that_forgets_does_not_make_his_old_address_the_newest(world):
     servers.first[HIS], servers.newest_only[HIS] = 486_696_214, 3
     servers.hides[HIS] = set(list(servers.chain.txs)[:-3])
     assert newest(reader, titan) == str(new.pubkey())
+    alone = c.SolanaReader(HIS)
+    for url in (PUBLIC, OTHER):
+        servers.fails[url, "getSignaturesForAddress"] = [AGAIN] * 9
+    with pytest.raises(c.Unprovable, match="only the newest notes"):
+        newest(alone, titan)
 
 
 def test_what_one_server_hides_another_one_shows(world):
     servers, reader, titan, new, _birth, certificate = world
     servers.hides[HIS] = {certificate}
+    servers.hides[PUBLIC] = servers.hides[OTHER] = set(list(servers.chain.txs)[-2:])        # nobody has all of it
     assert newest(reader, titan) == str(new.pubkey())
 
 
