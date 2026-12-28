@@ -3,6 +3,7 @@ being, and anybody can check it.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -10,6 +11,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from typing import Optional, Protocol
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -192,28 +194,103 @@ async def line_of(address: str, chain: Reader) -> Line:
 
 
 class SolanaReader:
-    """The chain and Arweave, as they are."""
+    """The chain and Arweave, as they are, for somebody who may know only a server that forgets."""
+
+    NO_TITAN_BEFORE = 400_000_000    # a slot of early 2026 on mainnet, of 2025 on the test network
+    TRIES, PAUSE, ANSWER_IN, OTHERS_HAVE = 4, 2.0, 75.0, 120.0      # seconds; the free archive is slow, and hanging up early is the same as not asking
 
     def __init__(self, rpc_url: str, network: str = "mainnet"):
+        from titan_hcl.chain import rpc
         from titan_hcl.chain.provider import ArweaveChainProvider
-        self._rpc, self._store = rpc_url, ArweaveChainProvider(keypair_path="", network=network, rpc_url=rpc_url)
+        self._servers = list(dict.fromkeys([rpc_url, *rpc.ARCHIVES[network]]))
+        self._back: dict[str, bool] = {}
+        self._lists_from = rpc_url
+        self._known: dict[str, dict[str, tuple[int, str]]] = {}
+        self._store = ArweaveChainProvider(keypair_path="", network=network, rpc_url=rpc_url)
 
-    async def history(self, address: str) -> list[tuple[str, str]]:
+    async def _ask(self, url: str, method: str, params: list):
+        """What this server answers. It is asked again when it fails: the free archive says "please try again" now and
+        then. An address can hold a key, so only its host is named.
+        """
+        import httpx
         from titan_hcl.utils.solana_client import _rpc_post
-        out, before = [], {}
+        why = ""
+        for n in range(self.TRIES):
+            if n:
+                await asyncio.sleep(self.PAUSE)
+            try:
+                return (await _rpc_post(url, method, params, timeout=self.ANSWER_IN)).get("result")
+            except httpx.HTTPStatusError as e:
+                why = f"HTTP {e.response.status_code}"
+            except Exception as e:  # noqa: BLE001 — said below, and another server is asked
+                why = (f"{type(e).__name__} {e}" if str(e) else type(e).__name__).replace(url, "…")
+        raise RuntimeError(f"{urlsplit(url).hostname}: {why}")
+
+    async def _goes_back(self, url: str) -> bool:
+        if url not in self._back:
+            first = await self._ask(url, "getFirstAvailableBlock", [])
+            self._back[url] = isinstance(first, int) and first <= self.NO_TITAN_BEFORE
+        return self._back[url]
+
+    async def _list(self, url: str, address: str) -> dict[str, tuple[int, str]]:
+        if not await self._goes_back(url):
+            raise RuntimeError(f"{urlsplit(url).hostname}: keeps only the newest notes")
+        out, before = {}, {}
         while True:
-            page = (await _rpc_post(self._rpc, "getSignaturesForAddress", [address, {"limit": 1000, "commitment": "confirmed", **before}])).get("result") or []
-            out += [(e["signature"], e.get("memo") or "") for e in page if not e.get("err")]
+            page = await self._ask(url, "getSignaturesForAddress", [address, {"limit": 1000, "commitment": "confirmed", **before}])
+            if not isinstance(page, list):
+                raise RuntimeError(f"{urlsplit(url).hostname}: gave no list")
+            out.update({e["signature"]: (e["slot"], e.get("memo") or "") for e in page if not e.get("err")})
             if len(page) < 1000:
                 return out
             before = {"before": page[-1]["signature"]}
 
+    async def history(self, address: str) -> list[tuple[str, str]]:
+        """Newest first. The first time every server is asked; later the one that answered is enough, for what is old is
+        known by then.
+        """
+        known, whys, servers = self._known.get(address), [], sorted(self._servers, key=lambda u: u != self._lists_from)
+        asked = [asyncio.create_task(self._list(url, address)) for url in (servers if known is None else servers[:1])]
+        lists = [known] if known is not None else []
+        fresh = False
+        for n, url in enumerate(servers):
+            if n == len(asked):
+                asked.append(asyncio.create_task(self._list(url, address)))
+            try:
+                lists.insert(0, await asyncio.wait_for(asked[n], self.OTHERS_HAVE if fresh else None))
+                self._lists_from, fresh = self._lists_from if fresh else url, True
+            except Exception as e:  # noqa: BLE001 — kept for the message; one server that answers is enough
+                whys.append(str(e) or f"{urlsplit(url).hostname}: too slow")
+            if fresh and known is not None:
+                break
+        if not fresh:
+            raise Unprovable(f"no server of Solana shows the whole history of {address} ({'; '.join(whys)}). Nothing is lost, it stands on the chain. Try again later, or with "
+                             "a server that keeps everything: a free address from alchemy.com does, given with --rpc-url")
+        whole = dict(max(lists, key=len))
+        for one in lists:
+            for sig, (slot, notes) in one.items():
+                have = whole.setdefault(sig, (slot, notes))
+                if have[0] != slot:
+                    raise Unprovable(f"the servers of Solana contradict each other about when {sig} was written")
+                whole[sig] = (slot, have[1] or notes)
+        self._known[address] = whole
+        return [(sig, notes) for sig, (_slot, notes) in sorted(whole.items(), key=lambda e: -e[1][0])]
+
     async def transaction(self, sig: str) -> bytes:
-        from titan_hcl.utils.solana_client import _rpc_post
-        got = (await _rpc_post(self._rpc, "getTransaction", [sig, {"encoding": "base64", "commitment": "confirmed", "maxSupportedTransactionVersion": 0}])).get("result")
-        if not got:
-            raise RuntimeError("this RPC server does not have it")
-        return base64.b64decode(got["transaction"][0])
+        from solders.transaction import VersionedTransaction
+        whys = []
+        for url in sorted(self._servers, key=lambda u: not self._back.get(u, True)):                 # those that forget are asked last
+            try:
+                got = await self._ask(url, "getTransaction", [sig, {"encoding": "base64", "commitment": "confirmed", "maxSupportedTransactionVersion": 0}])
+                if not got:
+                    raise RuntimeError(f"{urlsplit(url).hostname}: does not have it")
+                raw = base64.b64decode(got["transaction"][0])
+                if str(VersionedTransaction.from_bytes(raw).signatures[0]) != sig:
+                    raise RuntimeError(f"{urlsplit(url).hostname}: gave another transaction")
+                return raw
+            except Exception as e:  # noqa: BLE001 — kept for the message; the next server is asked
+                whys.append(str(e))
+        raise RuntimeError("; ".join(whys))
 
     async def document(self, name: str) -> bytes:
         body = await self._store.get_bytes(name)

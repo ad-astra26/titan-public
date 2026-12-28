@@ -5,6 +5,8 @@ from typing import Any, Optional
 
 PUBLIC = {"mainnet": "https://api.mainnet-beta.solana.com", "devnet": "https://api.devnet.solana.com"}
 
+ARCHIVES = {"mainnet": ("https://solana-mainnet.gateway.tatum.io", PUBLIC["mainnet"]), "devnet": (PUBLIC["devnet"],)}
+
 
 def solana_address(net: Optional[dict[str, Any]]) -> str:
     """`net` is the `[network]` section: his maker's own server if one is named, else the first public one. An empty

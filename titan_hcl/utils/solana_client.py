@@ -1334,13 +1334,13 @@ DEFAULT_MAINNET_RPC = "https://api.mainnet-beta.solana.com"
 _SIG_PAGE_LIMIT = 1000
 
 
-async def _rpc_post(rpc_url: str, method: str, params: list) -> dict:
+async def _rpc_post(rpc_url: str, method: str, params: list, *, timeout: float = 20.0) -> dict:
     """POST a single JSON-RPC call; return the parsed JSON body."""
     import asyncio
     import httpx
 
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         # Retry-with-backoff on 429/5xx — a full-history resurrection walk fetches
         # one memo per backup-event signature and free-tier RPCs rate-limit it.
         last = None

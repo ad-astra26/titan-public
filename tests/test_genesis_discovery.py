@@ -67,11 +67,13 @@ def _run(coro):
 def test_the_whole_history_is_read_also_when_it_has_several_pages():
     from titan_hcl.chain.continuation import SolanaReader
 
-    async def rpc(url, method, params):
+    async def rpc(url, method, params, timeout=20):
+        if method == "getFirstAvailableBlock":
+            return {"result": 0}
         if params[1].get("before"):
             assert params[1]["before"] == "s999"
-            return {"result": [{"signature": "failed", "memo": "x", "err": {"a": 1}}, {"signature": "oldest", "memo": "[3] abc", "err": None}]}
-        return {"result": [{"signature": f"s{i}", "memo": None, "err": None} for i in range(1000)]}
+            return {"result": [{"signature": "failed", "memo": "x", "slot": 2, "err": {"a": 1}}, {"signature": "oldest", "memo": "[3] abc", "slot": 1, "err": None}]}
+        return {"result": [{"signature": f"s{i}", "memo": None, "slot": 5000 - i, "err": None} for i in range(1000)]}
     with patch("titan_hcl.utils.solana_client._rpc_post", rpc):
         got = _run(SolanaReader("http://rpc").history("PUBKEY"))
     assert len(got) == 1001 and got[-1] == ("oldest", "[3] abc") and got[0] == ("s0", "")

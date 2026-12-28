@@ -27,8 +27,11 @@ On a new machine:
 curl -fsSL https://raw.githubusercontent.com/ad-astra26/titan-public/main/setup_titan.sh | bash -s -- --mode mainnet --resurrect
 ```
 
-It asks for **your part of the key** (what you type is not shown and not stored) and his **public address** (when his key was changed once, any of his addresses). A better RPC address than the public one
-makes it much faster: `--rpc-url`. Then it finds his records on Solana, fetches and checks each backup, puts his memory in place and starts him.
+It asks for **your part of the key** (what you type is not shown and not stored) and his **public address** (when his key was changed once, any of his addresses). Then it finds his records on Solana, fetches and checks each backup, puts his memory in place and starts him.
+
+Many free Solana servers keep only the last days and do not say so. A recovery asks each one how far back it goes, reads from several, and stops rather than believe a short
+list. It works without an address of your own, but the free archive needs about 25 seconds for each answer. A free address from a provider that keeps everything makes it much faster:
+`--rpc-url`.
 
 - **If your settings were not in the backup**, bring your own copy: `--config <file>`.
 - **If a part of the backup is damaged**, `--best-effort` takes what can be saved and lists the rest.
