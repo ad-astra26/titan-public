@@ -20,6 +20,8 @@ SIMULATED_TX = "SIMULATED"
 
 ARCHITECTURE_VERSION = "v4-132D"
 
+KEY_DURING_BIRTH = "authority.json"      # his key, from until The Burn
+
 
 def print_banner():
     print("\n" + "=" * 70)
@@ -466,7 +468,7 @@ def mint_genesis_nft_onchain(
             print(f"  [SIMULATE] Genesis NFT metadata built ({len(nft_metadata)} "
                   "fields) — Arweave upload SKIPPED (0 SOL).")
         else:
-            store = ArweaveStore(network=network)
+            store = ArweaveStore(keypair_path=KEY_DURING_BIRTH, network=network)
             meta_tx = asyncio.run(store.upload_json(
                 nft_metadata, tags={"Type": "Genesis-NFT-Metadata"}))
             if meta_tx:
@@ -655,7 +657,7 @@ def main():
     print_phase(2, "Identity Creation")
     print("  Generating the Titan's NEW Ed25519 keypair (birth always generates)...")
     key_bytes, titan_pubkey, keypair = generate_keypair()
-    with open("authority.json", "w") as f:
+    with open(KEY_DURING_BIRTH, "w") as f:
         json.dump(list(key_bytes), f)
     print(f"  Titan Public Address: {titan_pubkey}")
     print("  Temporary keypair saved: authority.json")
@@ -757,11 +759,11 @@ def main():
         confirmation = input("\n  Type 'SOVEREIGN' to confirm the Burn: ").strip()
         if confirmation != "SOVEREIGN":
             print("  Burn cancelled. Plaintext keypair preserved. Re-run when ready.")
-        elif os.path.exists("authority.json"):
-            file_size = os.path.getsize("authority.json")
-            with open("authority.json", "wb") as f:
+        elif os.path.exists(KEY_DURING_BIRTH):
+            file_size = os.path.getsize(KEY_DURING_BIRTH)
+            with open(KEY_DURING_BIRTH, "wb") as f:
                 f.write(os.urandom(file_size))
-            os.remove("authority.json")
+            os.remove(KEY_DURING_BIRTH)
             print("  authority.json: SECURELY DELETED")
 
         # ─── Step 13: the key he starts with, readable by his own account only ───

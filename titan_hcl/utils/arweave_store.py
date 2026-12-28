@@ -25,6 +25,8 @@ class ArweaveStore:
         """Args: keypair_path: Path to Solana keypair JSON (for funding/signing) network: "devnet" or "mainnet" —
         determines Irys endpoint
         """
+        if network != "devnet" and not keypair_path:
+            raise ValueError("on mainnet every upload is signed and paid with a key: keypair_path is missing")
         self._keypair_path = keypair_path
         self._network = network
 
@@ -78,9 +80,6 @@ class ArweaveStore:
             **(tags or {}),
         }
         on_mainnet = self._network != "devnet"
-        if on_mainnet and not self._keypair_path:
-            logger.error("[ArweaveStore] No keypair path — cannot sign Irys uploads")
-            return None
         content_type = all_tags.pop("Content-Type")
         try:
             door = ArweaveChainProvider(keypair_path=self._keypair_path or "", network="mainnet" if on_mainnet else "devnet",

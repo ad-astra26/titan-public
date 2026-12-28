@@ -30,6 +30,7 @@ def a_birth(tmp_path, monkeypatch):
     monkeypatch.setattr(gc, "store_shard3_onchain", lambda *a, **k: "shard3tx")
     monkeypatch.setattr(gc, "init_zk_vault", lambda *a, **k: ("vault", "vaulttx"))
     monkeypatch.setattr(gc, "first_sight", lambda *a, **k: ("a" * 64, "art.png", "arttx"))
+    minting = gc.mint_genesis_nft_onchain
     monkeypatch.setattr(gc, "mint_genesis_nft_onchain", lambda *a, **k: ("nft", "nfttx", "ar://x"))
     monkeypatch.setattr(gc, "_send_memo", lambda *a, **k: "memotx")
     monkeypatch.setattr(gc, "display_shard_1", lambda *a, **k: None)
@@ -44,6 +45,7 @@ def a_birth(tmp_path, monkeypatch):
             gc.main()
         monkeypatch.setattr(genesis_runner.subprocess, "check_call", ceremony)
         return genesis_runner.run_genesis_phase(tmp_path, Mode.MAINNET, venv_python=Path(sys.executable)), tmp_path
+    birth.nft_for_real = lambda: monkeypatch.setattr(gc, "mint_genesis_nft_onchain", minting)
     return birth
 
 
@@ -57,6 +59,37 @@ def test_a_titan_born_on_mainnet_has_the_key_he_starts_with(a_birth):
     assert pubkey == json.loads((root / "data/genesis_record.json").read_text())["titan_pubkey"]
     assert json.loads((root / "data/titan_identity.json").read_text()) == {"titan_id": "luna", "titan_pubkey": pubkey}
     assert (root / "data/soul_keypair.enc").exists() and not (root / "authority.json").exists(), "the machine-bound copy stays, the ceremony's own file is burnt"
+
+
+def test_the_description_of_his_birth_certificate_is_stored_with_his_key(a_birth, monkeypatch):
+    """The certificate (NFT) points at its description, which says how he can be brought back. On mainnet storing it
+    needs his key.
+    """
+    from titan_hcl.utils import irys_persistent_client
+    stored = []
+
+    class Daemon:
+        async def upload_data(self, payload, tags=None, **k):
+            stored.append(json.loads(payload))
+            return type("R", (), {"tx_id": "his_description"})()
+
+    async def daemon(keypair_path, rpc_url="", **k):
+        assert len(json.loads(Path(keypair_path).read_text())) == 64
+        return Daemon()
+    monkeypatch.setattr(irys_persistent_client, "get_daemon", daemon)
+    minted = []
+    monkeypatch.setattr("titan_hcl.utils.solana_client.build_mpl_core_create_v1", lambda **k: minted.append(k["uri"]))
+    a_birth.nft_for_real()
+    a_birth()
+    assert minted and minted[0].endswith("/his_description"), "without this the certificate says nothing for ever"
+    assert stored[0]["name"] and "shard3tx" in json.dumps(stored[0]), "the way back is in it"
+
+
+def test_on_mainnet_there_is_no_store_without_a_key():
+    from titan_hcl.utils.arweave_store import ArweaveStore
+    with pytest.raises(ValueError):
+        ArweaveStore(network="mainnet")
+    ArweaveStore(network="devnet")
 
 
 def test_a_birth_without_the_key_file_is_a_failure_not_a_warning(tmp_path, monkeypatch):
