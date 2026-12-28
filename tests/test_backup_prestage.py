@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import pytest
 
+from backup_locks import LOCK
 from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
 from titan_hcl.logic.backup_upload_pipeline import (
     EVENT_BACKUP_EVENT_COMPLETE,
@@ -17,7 +18,9 @@ class _FakeArweave:
     def __init__(self):
         self.uploads = []
 
-    async def upload(self, data: bytes, tags: dict) -> str:
+    async def upload(self, path: str, tags: dict) -> str:
+        with open(path, "rb") as f:
+            data = f.read()
         self.uploads.append((tags.get("Tier"), len(data)))
         return f"ar_tx_{len(self.uploads)}_{tags.get('Tier')}"
 
@@ -91,7 +94,7 @@ async def test_build_then_ship_completes_and_anchors(tmp_path):
         personality_specs=_pspecs(p), timechain_specs=_tspecs(t),
         scratch_dir=str(tmp_path / "stage"))
     out = await ship_staged_event(
-        staged, manifest=manifest, arweave_uploader=ar.upload,
+        staged, manifest=manifest, arweave_uploader=ar.upload, lock=LOCK,
         zk_committer=zk.commit,
         bus_emit=lambda n, pl: bus.append((n, pl)), cleanup_scratch=False)
 
@@ -134,14 +137,14 @@ async def test_ship_rejects_stale_baseline(tmp_path):
 
     # Ship the first → becomes the baseline; current_baseline_event_id advances.
     out1 = await ship_staged_event(
-        staged1, manifest=manifest, arweave_uploader=ar.upload,
+        staged1, manifest=manifest, arweave_uploader=ar.upload, lock=LOCK,
         zk_committer=zk.commit, cleanup_scratch=False)
     assert out1.status == "shipped"
     assert manifest.current_baseline_event_id == staged1.event_id
 
     # staged2's pinned baseline (None) != current (staged1) → STALE, refused.
     out2 = await ship_staged_event(
-        staged2, manifest=manifest, arweave_uploader=ar.upload,
+        staged2, manifest=manifest, arweave_uploader=ar.upload, lock=LOCK,
         zk_committer=zk.commit, cleanup_scratch=False)
     assert out2.status == "stale_baseline", out2.status
     assert len(manifest.events) == 1          # no second event committed

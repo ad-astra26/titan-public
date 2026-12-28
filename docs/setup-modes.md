@@ -40,7 +40,7 @@ Before you begin:
   less than 0.3 SOL he begins to save ([Energy](concepts/metabolism.md)).
 - **Decide about permanent backups.** The installer asks, and suggests no, because they cost real SOL as long as he lives. Without them, what he has
   lived is lost with the machine unless you make copies. With an empty wallet nothing is backed up.
-- **Say yes to encryption** when the installer asks. Without it his memories would be readable by everybody, for ever.
+- **His backups are always encrypted.** Only his key opens them; there is no setting for it.
 - **Know where you will keep your part of the key.** You see it once.
 
 ### What he may spend

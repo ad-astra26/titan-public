@@ -5,6 +5,7 @@ import sqlite3
 import uuid
 from typing import Optional
 
+from backup_locks import LOCK
 from titan_hcl.logic.backup_unified_manifest import UnifiedManifest
 from titan_hcl.logic.backup_upload_pipeline import TierFileSpec
 from titan_hcl.logic.backup_worker_pipeline import BackupWorker
@@ -83,7 +84,7 @@ def test_backup_worker_one_gate_free_path(tmp_path):
     assert pr.tarball_path and os.path.exists(pr.tarball_path)
     assert staged.tier_results["timechain"].tarball_sha256
 
-    res = asyncio.run(worker.ship_event(staged, manifest=manifest, zk_committer=zk.commit))
+    res = asyncio.run(worker.ship_event(staged, manifest=manifest, zk_committer=zk.commit, lock=LOCK))
     assert res.status == "shipped", res.errors
     assert res.zk_commit_tx
 
@@ -94,7 +95,7 @@ def test_backup_worker_one_gate_free_path(tmp_path):
     assert ev["zk_commit_tx"] == res.zk_commit_tx
     assert zk.commits == [staged.event_id]
 
-    # B-2: Mode-A streamed the tarball PATHS (no f.read whole-tarball RAM load)
+    # B-2: the tarballs went as PATHS (no f.read whole-tarball RAM load)
     assert chain.put_calls, "no uploads happened"
     assert all(kind == "path" for kind, _ in chain.put_calls), chain.put_calls
     assert len(chain.put_calls) == 2   # personality + timechain

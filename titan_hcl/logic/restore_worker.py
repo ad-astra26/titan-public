@@ -15,10 +15,7 @@ from titan_hcl.logic.backup_memo_v3 import (
     parse_v3_memo,
     read_url,
 )
-from titan_hcl.logic.backup_crypto import (
-    decrypt_component_tarball,
-    derive_master_key,
-)
+from titan_hcl.logic.backup_crypto import BackupLock
 from titan_hcl.logic.backup_restore import apply_event_components
 from titan_hcl.logic.backup_zk_commit import compute_event_merkle_root
 
@@ -88,8 +85,7 @@ async def resurrect_from_chain(
         out.halt_reason = "url_key_derivation_failed"
         out.errors.append(str(e))
         return out
-    # Mode-B tarball master key — derived lazily on the first encrypted component.
-    master_key = None
+    lock = None        # made at the first encrypted component
 
     # ── 1. walk the wallet's signature history, decode v=3 memos ──────────────
     log(f"Walking Solana signature history for {titan_id} ({titan_pubkey[:8]}…)")
@@ -252,9 +248,7 @@ async def resurrect_from_chain(
                     with open(comp_file, "wb") as _fh:
                         _fh.write(data)
                     del data
-                # ── Mode-B: decrypt the on-disk ciphertext. GCM is whole-buffer, so a
-                # single component is loaded for decrypt — bounded (one component,
-                # never the whole event). Mode-A skips (plaintext on disk already).
+                # ── Encrypted (Mode B): open it, file to file. An old open one (Mode A) is ready as it is.
                 if meta["mode"] == "B":
                     if not meta.get("iv"):
                         out.status = "halted"
@@ -263,23 +257,19 @@ async def resurrect_from_chain(
                             f"event {evt_short} {comp_name}: Mode-B memo has no iv — "
                             "cannot derive the decryption key (pre-G2 memo?).")
                         return out
-                    if master_key is None:
-                        master_key = derive_master_key(keypair_bytes, titan_pubkey)
                     try:
-                        with open(comp_file, "rb") as _fh:
-                            enc = _fh.read()
-                        dec = decrypt_component_tarball(
-                            enc, meta["iv"], master_key, comp_name, meta["arc"])
-                        del enc
-                        with open(comp_file, "wb") as _fh:
-                            _fh.write(dec)
-                        del dec
+                        if lock is None:
+                            lock = BackupLock(keypair_bytes, titan_pubkey)
+                        locked = comp_file + ".locked"
+                        os.replace(comp_file, locked)
+                        await asyncio.to_thread(lock.open_file, locked, comp_file, comp_name, meta["arc"], meta["iv"])
+                        os.unlink(locked)
                     except Exception as e:
                         out.status = "halted"
                         out.halt_reason = HALT_MODE_B_DECRYPT_FAILED
                         out.errors.append(
-                            f"event {evt_short} {comp_name}: Mode-B decrypt failed "
-                            f"({e}) — wrong key / tampered ciphertext.")
+                            f"event {evt_short} {comp_name}: cannot be opened "
+                            f"({type(e).__name__} {e}): another key, or the file was changed.")
                         return out
                 # ── sha256 over the on-disk tarball (streaming, constant memory) ──
                 _h = hashlib.sha256()

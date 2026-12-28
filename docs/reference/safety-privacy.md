@@ -17,7 +17,8 @@
 
 What is written to Solana or Arweave cannot be deleted, by you, by us or by anybody. So:
 
-- **Encrypt the backups.** The installer asks, and suggests yes. Without it everything he remembers is readable by everybody.
+- **His backups are always encrypted.** Everybody can see that they are there, nobody can read them without his key. Whoever has two of its three
+  parts has the key, and can read every backup there ever was: keep your part well.
 - **Think of others.** If friends talk to him, their words are in his memory and so in the backup. Tell them.
 
 ## Who can reach him

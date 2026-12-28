@@ -234,14 +234,8 @@ monthly_archive_loose_days = 7
 # Months Kept — How many monthly archives stay on this machine.
 monthly_archive_retention_months = 12
 
-# Encrypt Backups — Locks new backups so only you can recover them.
-# Tip: Turn on for privacy; recoverable via your keys.
-encryption_enabled = false
-# Encryption Level — How protected encrypted backups are: private, public, or sealed.
-encryption_tier = "private"
-
 # Settings In The Backup — Puts config.toml into the backup, so a restored Titan starts without questions.
-# Tip: only together with encryption. Without it, everything you typed in here is public on Arweave for ever.
+# Backups are always encrypted; only his key opens them.
 backup_config_toml = false
 
 # Keeps the deposit for permanent backups filled. Does nothing on devnet.

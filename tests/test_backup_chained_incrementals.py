@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from backup_locks import LOCK, opened
 from titan_hcl.logic import diff_encoders
 from titan_hcl.logic.backup import RebirthBackup
 from titan_hcl.logic.backup_restore import restore_full
@@ -34,7 +35,9 @@ class _FakeArweave:
     def __init__(self):
         self._store: dict[str, bytes] = {}
 
-    async def upload(self, data: bytes, tags: dict) -> str:
+    async def upload(self, path: str, tags: dict) -> str:
+        with open(path, "rb") as f:
+            data = f.read()
         tx = "ar_" + uuid.uuid4().hex[:16]
         self._store[tx] = bytes(data)
         return tx
@@ -163,7 +166,7 @@ async def test_chained_roundtrip_via_rolling_mirror(tmp_path):
             personality_specs=_pspecs(src, p_arcs),
             timechain_specs=_tspecs(src, t_arcs),
             baseline_resolver=force_baseline_resolver,
-            arweave_uploader=arweave.upload, zk_committer=solana.commit,
+            arweave_uploader=arweave.upload, lock=LOCK, zk_committer=solana.commit,
             scratch_dir=str(tmp_path / f"scratch_{n}"), cleanup_scratch=False)
 
     def _advance(result):
@@ -209,7 +212,7 @@ async def test_chained_roundtrip_via_rolling_mirror(tmp_path):
 
     rr = await restore_full(
         manifest=manifest, target_dir=str(target),
-        arweave_fetch=arweave.fetch, memo_fetch=solana.fetch,
+        arweave_fetch=opened(arweave.fetch, manifest), memo_fetch=solana.fetch,
         arc_to_target=_a2t)
     assert rr.status == "success", (rr.halt_reason, rr.errors)
     assert len(rr.applied_events) == 3
@@ -456,7 +459,8 @@ async def test_decrypting_fetch_roundtrips_mode_b(tmp_path, monkeypatch):
     assert ciphertext != plaintext
 
     store = _FakeArweave()
-    tx = await store.upload(ciphertext, {})
+    (tmp_path / "locked").write_bytes(ciphertext)
+    tx = await store.upload(str(tmp_path / "locked"), {})
 
     manifest = _FakeManifest()
     manifest.events = [{
@@ -473,7 +477,7 @@ async def test_decrypting_fetch_roundtrips_mode_b(tmp_path, monkeypatch):
         _backup_mod, "get_params",
         lambda section=None: ({"wallet_keypair_path": str(kp_path),
                                "chained_incrementals": True}
-                              if section == "backup" else {}))
+                              if section in ("backup", "network") else {}))
 
     fetch = backup._build_decrypting_fetch(manifest)
     out = await fetch(tx)
@@ -526,11 +530,12 @@ async def test_restore_test_pass_on_green_chain(tmp_path, monkeypatch):
         titan_id="T1", manifest=manifest,
         personality_specs=_pspecs(src, ["config.txt"]),
         timechain_specs=_tspecs(src, ["timechain/chain_main.bin"]),
-        baseline_resolver=None, arweave_uploader=arweave.upload,
+        baseline_resolver=None, arweave_uploader=arweave.upload, lock=LOCK,
         zk_committer=solana.commit, scratch_dir=str(tmp_path / "s1"))
     assert r1.status == "shipped"
 
     backup = _PhaseBBackup(str(tmp_path / "mirror"), chained=True, store=arweave)
+    backup.backup_lock = lambda: LOCK
     emitted: list = []
     ok = await backup._run_weekly_restore_test(
         memo_fetch=solana.fetch, bus_emit=lambda n, p: emitted.append((n, p)))
@@ -551,7 +556,7 @@ async def test_restore_test_fail_halts_backups(tmp_path, monkeypatch):
         titan_id="T1", manifest=manifest,
         personality_specs=_pspecs(src, ["config.txt"]),
         timechain_specs=_tspecs(src, ["timechain/chain_main.bin"]),
-        baseline_resolver=None, arweave_uploader=arweave.upload,
+        baseline_resolver=None, arweave_uploader=arweave.upload, lock=LOCK,
         zk_committer=solana.commit, scratch_dir=str(tmp_path / "s1"))
     assert r1.status == "shipped"
 

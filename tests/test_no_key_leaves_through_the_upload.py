@@ -148,18 +148,19 @@ def test_what_is_public_passes(his):
 
 
 def test_a_backup_is_searched_before_it_is_encrypted(his, tmp_path):
+    from backup_locks import OpenAsBefore
     from titan_hcl.logic.backup_upload_pipeline import TierShipResult, upload_tier
     _key, parts, _arrived = his
     path = tmp_path / "event.tar.zst"
     path.write_bytes(_packed(parts[1]))
     sent = []
 
-    async def uploader(data, tags):
-        sent.append(data)
+    async def uploader(path, tags):
+        sent.append(path)
         return "tx"
     r = TierShipResult(tier="soul")
     r.tarball_path = str(path)
-    r = asyncio.run(upload_tier(r, arweave_uploader=uploader, titan_id="luna", event_id="e", event_type="baseline", encryptor=lambda b, c: (b"locked", "iv")))
+    r = asyncio.run(upload_tier(r, arweave_uploader=uploader, titan_id="luna", event_id="e", event_type="baseline", lock=OpenAsBefore()))
     assert sent == [] and not r.tx_id and "a key is in it" in r.error
 
 

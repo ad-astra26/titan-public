@@ -257,11 +257,11 @@ class BackupWorker:
             staged.tier_results[component] = result
 
     async def ship_event(self, staged: StagedBuild, *, manifest: UnifiedManifest,
-                         zk_committer, bus_emit=None, encryptor=None):
-        """Ship the packed event — STREAMED (Mode-A uploads each tarball straight from disk via
-        `ChainProvider.put(path)`, no `f.read` whole-tarball RAM load — B-2). Reuses `ship_staged_event`'s finalize
-        VERBATIM (staleness guard → merkle → v=3 ZK-commit → manifest append) so the on-chain event is byte-identical
-        (8). Gate-free.
+                         zk_committer, lock, bus_emit=None):
+        """Ship the packed event — STREAMED: each tarball is encrypted from file to file (`lock`) and uploaded from disk
+        via `ChainProvider.put(path)`, never whole in RAM (B-2). Reuses `ship_staged_event`'s finalize VERBATIM
+        (staleness guard → merkle → v=3 ZK-commit → manifest append) so the on-chain event is byte-identical (8).
+        Gate-free.
         """
         staged_event = StagedEvent(
             event_id=staged.event_id, event_type=staged.event_type,
@@ -272,13 +272,10 @@ class BackupWorker:
             built_at=staged.built_at, titan_id=staged.titan_id,
         )
 
-        async def _bytes_uploader(data: bytes, tags: dict) -> str:
-            return await self.chain.put(data, tags=tags)
-
         async def _path_uploader(path: str, tags: dict) -> str:
             return await self.chain.put(path, tags=tags)
 
         return await ship_staged_event(
-            staged_event, manifest=manifest, arweave_uploader=_bytes_uploader,
+            staged_event, manifest=manifest, arweave_uploader=_path_uploader,
             zk_committer=zk_committer, bus_emit=bus_emit, cleanup_scratch=False,
-            encryptor=encryptor, path_uploader=_path_uploader)
+            lock=lock)

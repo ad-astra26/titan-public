@@ -11,6 +11,8 @@ import pytest
 _ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_ROOT))  # root ahead of scripts/ → titan_hcl = package
 
+from backup_locks import OpenAsBefore
+from titan_hcl.logic.backup_crypto import BackupLock
 from titan_hcl.logic.backup_unified_manifest import UnifiedManifest  # noqa: E402
 from titan_hcl.logic.backup_upload_pipeline import (  # noqa: E402
     TierFileSpec,
@@ -37,7 +39,9 @@ class ModeAArweave:
     def __init__(self):
         self._store: dict = {}
 
-    async def upload(self, data: bytes, tags: dict) -> str:
+    async def upload(self, path: str, tags: dict) -> str:
+        with open(path, "rb") as f:
+            data = f.read()
         tx = "ar_" + hashlib.sha256(data).hexdigest()[:32]
         self._store[tx] = data
         return tx
@@ -108,7 +112,7 @@ async def test_sovereign_resurrection_three_event_chain(tmp_path):
     # Event 1 — baseline
     r1 = await run_unified_event(
         titan_id="T1", manifest=manifest, personality_specs=p_specs,
-        timechain_specs=t_specs, arweave_uploader=arweave.upload,
+        timechain_specs=t_specs, arweave_uploader=arweave.upload, lock=OpenAsBefore(),
         zk_committer=solana.commit, scratch_dir=str(tmp_path / "s1"))
     assert r1.status == "shipped" and r1.event_type == "baseline"
 
@@ -121,7 +125,7 @@ async def test_sovereign_resurrection_three_event_chain(tmp_path):
     r2 = await run_unified_event(
         titan_id="T1", manifest=manifest, personality_specs=p_specs,
         timechain_specs=t_specs, baseline_resolver=lambda c, a: str(b1 / a),
-        arweave_uploader=arweave.upload, zk_committer=solana.commit,
+        arweave_uploader=arweave.upload, lock=OpenAsBefore(), zk_committer=solana.commit,
         scratch_dir=str(tmp_path / "s2"))
     assert r2.status == "shipped" and r2.event_type == "incremental"
 
@@ -136,7 +140,7 @@ async def test_sovereign_resurrection_three_event_chain(tmp_path):
     r3 = await run_unified_event(
         titan_id="T1", manifest=manifest, personality_specs=p_specs,
         timechain_specs=t_specs, baseline_resolver=lambda c, a: str(b2 / a),
-        arweave_uploader=arweave.upload, zk_committer=solana.commit,
+        arweave_uploader=arweave.upload, lock=OpenAsBefore(), zk_committer=solana.commit,
         scratch_dir=str(tmp_path / "s3"))
     assert r3.status == "shipped" and r3.event_type == "incremental"
 
@@ -169,6 +173,7 @@ async def test_sovereign_resurrection_three_event_chain(tmp_path):
 
 
 TEST_PUBKEY = "TestPubkey1111"
+LOCK = BackupLock(SEED, TEST_PUBKEY)
 
 
 class ModeBSolana:
@@ -200,17 +205,6 @@ class ModeBSolana:
         return self._memos.get(sig)
 
 
-def _mode_b_encryptor():
-    from titan_hcl.logic.backup_crypto import (
-        derive_master_key, encrypt_component_tarball,
-    )
-    master = derive_master_key(SEED, TEST_PUBKEY)
-
-    def encryptor(plaintext: bytes, component: str):
-        return encrypt_component_tarball(plaintext, master, component)
-    return encryptor
-
-
 @pytest.mark.asyncio
 async def test_sovereign_resurrection_mode_b_encrypted_roundtrip(tmp_path):
     """an ENCRYPTED (Mode-B) user Titan resurrects from the wallet ALONE — the per-backup key is re-derived from the
@@ -218,7 +212,6 @@ async def test_sovereign_resurrection_mode_b_encrypted_roundtrip(tmp_path):
     """
     arweave = ModeAArweave()           # generic content store (now holds ciphertext)
     solana = ModeBSolana()
-    encryptor = _mode_b_encryptor()
     manifest = UnifiedManifest("T1", base_dir=str(tmp_path))
 
     src = tmp_path / "src"
@@ -232,9 +225,8 @@ async def test_sovereign_resurrection_mode_b_encrypted_roundtrip(tmp_path):
     # Event 1 — baseline (encrypted)
     r1 = await run_unified_event(
         titan_id="T1", manifest=manifest, personality_specs=p_specs,
-        timechain_specs=t_specs, arweave_uploader=arweave.upload,
-        zk_committer=solana.commit, scratch_dir=str(tmp_path / "s1"),
-        encryptor=encryptor)
+        timechain_specs=t_specs, arweave_uploader=arweave.upload, lock=LOCK,
+        zk_committer=solana.commit, scratch_dir=str(tmp_path / "s1"))
     assert r1.status == "shipped" and r1.event_type == "baseline"
 
     # Event 2 — incremental (encrypted)
@@ -246,8 +238,8 @@ async def test_sovereign_resurrection_mode_b_encrypted_roundtrip(tmp_path):
     r2 = await run_unified_event(
         titan_id="T1", manifest=manifest, personality_specs=p_specs,
         timechain_specs=t_specs, baseline_resolver=lambda c, a: str(b1 / a),
-        arweave_uploader=arweave.upload, zk_committer=solana.commit,
-        scratch_dir=str(tmp_path / "s2"), encryptor=encryptor)
+        arweave_uploader=arweave.upload, lock=LOCK, zk_committer=solana.commit,
+        scratch_dir=str(tmp_path / "s2"))
     assert r2.status == "shipped" and r2.event_type == "incremental"
 
     # The bytes on "Arweave" are genuinely ciphertext — no plaintext leaks.
@@ -291,8 +283,8 @@ async def test_sovereign_mode_b_wrong_key_halts(tmp_path):
         titan_id="T1", manifest=manifest,
         personality_specs=_specs(src, {"config.txt": b""}),
         timechain_specs=_specs(src, {"timechain/chain.bin": b""}, fmt="timechain_bin"),
-        arweave_uploader=arweave.upload, zk_committer=solana.commit,
-        scratch_dir=str(tmp_path / "s1"), encryptor=_mode_b_encryptor())
+        arweave_uploader=arweave.upload, lock=LOCK, zk_committer=solana.commit,
+        scratch_dir=str(tmp_path / "s1"))
 
     async def sig_lister():
         return list(solana.sigs)
@@ -342,7 +334,7 @@ async def test_sovereign_halts_on_tampered_tarball(tmp_path):
         titan_id="T1", manifest=manifest,
         personality_specs=_specs(src, {"config.txt": b""}),
         timechain_specs=_specs(src, {"timechain/chain.bin": b""}, fmt="timechain_bin"),
-        arweave_uploader=arweave.upload, zk_committer=solana.commit,
+        arweave_uploader=arweave.upload, lock=OpenAsBefore(), zk_committer=solana.commit,
         scratch_dir=str(tmp_path / "s1"))
 
     # Corrupt one stored payload after the fact.
@@ -374,7 +366,7 @@ async def _ship(solana, arweave, manifest, *, src, p_files, t_files,
         kw["baseline_resolver"] = baseline_resolver
     r = await run_unified_event(
         titan_id="T1", manifest=manifest, personality_specs=p_specs,
-        timechain_specs=t_specs, arweave_uploader=arweave.upload,
+        timechain_specs=t_specs, arweave_uploader=arweave.upload, lock=OpenAsBefore(),
         zk_committer=solana.commit, scratch_dir=str(scratch), **kw)
     assert r.status == "shipped", (r.status, event_type)
     assert r.event_type == event_type, (r.event_type, event_type)

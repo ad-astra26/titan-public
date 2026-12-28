@@ -1,17 +1,14 @@
 """Backup encryption primitives —."""
 
+import base64
 import json
-import logging
 import os
-from typing import Optional, Tuple
+from typing import Tuple
 
 from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from titan_hcl.params import get_params
-
-logger = logging.getLogger(__name__)
-
 
 MASTER_KEY_SALT = b"titan-backup-master-v1"
 PER_BACKUP_KEY_INFO_PREFIX = b"backup/"
@@ -157,27 +154,51 @@ def load_keypair_bytes(keypair_path: str) -> Tuple[bytes, str]:
     return kp_bytes, pubkey
 
 
-def build_encryption_context_from_config(full_config: dict) -> Optional[dict]:
-    """Shared helper: resolve [backup].encryption_enabled → {master_key, tier} or None."""
-    backup_cfg = get_params("backup") or {}
-    if not backup_cfg.get("encryption_enabled", False):
-        return None
-    try:
-        net = get_params("network") or {}
-        kp_path = net.get(
-            "wallet_keypair_path", "data/titan_identity_keypair.json")
-        if not os.path.exists(kp_path):
-            logger.warning(
-                "[backup-crypto] encryption_enabled=true but keypair missing at %s — "
-                "backup proceeds UNENCRYPTED (fail-open)", kp_path)
-            return None
-        kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
-        return {
-            "master_key": derive_master_key(kp_bytes, titan_pubkey),
-            "tier": backup_cfg.get("encryption_tier", "private"),
-        }
-    except Exception as e:
-        logger.error(
-            "[backup-crypto] build_encryption_context_from_config failed: %s — "
-            "UNENCRYPTED", e)
-        return None
+class BackupLock:
+    """Locks a backup before it leaves, and opens it again. Works from file to file in pieces, so a backup of any
+    size needs only a few MB of memory.
+    """
+    CHUNK = 4 << 20
+
+    def __init__(self, keypair_bytes: bytes, titan_pubkey: str) -> None:
+        self.master = derive_master_key(keypair_bytes, titan_pubkey)
+
+    @classmethod
+    def from_key_file(cls, path: str) -> "BackupLock":
+        """Raises when the key cannot be read: then there is no backup, instead of an open one."""
+        return cls(*load_keypair_bytes(path))
+
+    def lock_file(self, src: str, dst: str, component: str, sha256: str) -> str:
+        """Write `src` encrypted to `dst`; `sha256` is the checksum of the open file. Returns the iv (base64)."""
+        iv = os.urandom(IV_LEN)
+        gcm = Cipher(algorithms.AES(derive_backup_key(self.master, sha256[:16], component)), modes.GCM(iv)).encryptor()
+        with open(src, "rb") as f, open(dst, "wb") as out:
+            while piece := f.read(self.CHUNK):
+                out.write(gcm.update(piece))
+            out.write(gcm.finalize() + gcm.tag)
+        return base64.b64encode(iv).decode("ascii")
+
+    def open_file(self, src: str, dst: str, component: str, arc: str, iv_b64: str) -> None:
+        """Write the encrypted `src` open to `dst`; `arc` is the beginning of the open file's checksum. Raises, and
+        leaves no `dst`, when one byte was changed or the key is another.
+        """
+        if not arc or len(arc) < 16:
+            raise ValueError("arc is too short to find the key")
+        left = os.path.getsize(src) - TAG_LEN
+        if left < 0:
+            raise ValueError("too short for an encrypted backup")
+        gcm = Cipher(algorithms.AES(derive_backup_key(self.master, arc[:16], component)), modes.GCM(base64.b64decode(iv_b64))).decryptor()
+        part = dst + ".unproven"                    # what comes out is only trusted after the last byte
+        try:
+            with open(src, "rb") as f, open(part, "wb") as out:
+                while left:
+                    piece = f.read(min(self.CHUNK, left))
+                    if not piece:
+                        raise ValueError("the encrypted backup ends too early")
+                    left -= len(piece)
+                    out.write(gcm.update(piece))
+                gcm.finalize_with_tag(f.read(TAG_LEN))
+            os.replace(part, dst)
+        finally:
+            if os.path.exists(part):
+                os.unlink(part)

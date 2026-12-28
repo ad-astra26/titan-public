@@ -14,6 +14,7 @@ from typing import Awaitable, Callable, Iterable, Optional
 
 from titan_hcl.chain.no_key_leaves import KeyMaterialRefused, refuse_key_material
 from titan_hcl.logic import diff_encoders
+from titan_hcl.logic.backup_crypto import BackupLock
 from titan_hcl.logic.backup_sqlite_snapshot import prepare_sqlite_snapshot
 from titan_hcl.logic.backup_event_tarball import (
     FileDiffSpec,
@@ -44,7 +45,7 @@ EVENT_BACKUP_RESTORE_TEST_FAIL = "BACKUP_RESTORE_TEST_FAIL"
 
 # Async (tarball_bytes) -> Arweave tx_id. Production wires
 # ArweaveStore.upload_bytes(data, tag_app, tag_titan). Tests stub.
-ArweaveUploader = Callable[[bytes, dict], "Awaitable[str]"]
+ArweaveUploader = Callable[[str, dict], "Awaitable[str]"]      # the path of a file, its tags → tx_id
 
 ZkCommitter = Callable[
     [str, int, str, str, list, Optional[str]], "Awaitable[Optional[dict]]"
@@ -77,9 +78,8 @@ class TierShipResult:
     files_skipped: int = 0
     block_ranges: dict[str, list[int]] = field(default_factory=dict)
     error: Optional[str] = None
-    # Mode-B (encrypted data) only: the AES-GCM IV (b64) of the ENCRYPTED tarball
-    # uploaded to Arweave. None ⇒ Mode-A (plaintext data). tarball_sha256 (arc) is
-    # ALWAYS over the PLAINTEXT tarball, regardless of mode.
+    # The AES-GCM IV (b64) of the encrypted tarball on Arweave. tarball_sha256
+    # (arc) is over the OPEN tarball.
     iv_b64: Optional[str] = None
 
 
@@ -286,8 +286,7 @@ async def upload_tier(
     titan_id: str,
     event_id: str,
     event_type: str,
-    encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
-    path_uploader: Optional[Callable[[str, dict], "Awaitable[str]"]] = None,
+    lock: BackupLock,
 ) -> TierShipResult:
     """Upload a PRE-BUILT tier tarball (from build_tier) to Arweave + set tx_id."""
     if result.tarball_path is None or not os.path.exists(result.tarball_path):
@@ -305,23 +304,22 @@ async def upload_tier(
     except KeyMaterialRefused as e:
         result.error = f"{result.tier}: a key is in it: {e}"
         return result
+    locked = result.tarball_path + ".locked"
     try:
-        if encryptor is None and path_uploader is not None:
-            # Mode-A streamed: upload the plaintext tarball straight from disk.
-            tx_id = await path_uploader(result.tarball_path, tags)
-        else:
-            with open(result.tarball_path, "rb") as f:
-                tarball_bytes = f.read()
-            if encryptor is not None:
-                try:
-                    tarball_bytes, result.iv_b64 = encryptor(tarball_bytes, result.tier)
-                except Exception as e:
-                    result.error = f"{result.tier}: Mode-B encryption failed: {e}"
-                    return result
-            tx_id = await arweave_uploader(tarball_bytes, tags)
+        try:
+            result.iv_b64 = await asyncio.to_thread(lock.lock_file, result.tarball_path, locked, result.tier, result.tarball_sha256)
+            if not result.iv_b64:
+                raise ValueError("the lock gave no iv")
+        except Exception as e:
+            result.error = f"{result.tier}: not encrypted, so not uploaded: {type(e).__name__}: {e}"
+            return result
+        tx_id = await arweave_uploader(locked, tags)
     except Exception as e:
         result.error = f"Arweave upload failed: {e}"
         return result
+    finally:
+        if os.path.exists(locked):
+            os.unlink(locked)
     if not tx_id:
         result.error = "Arweave upload returned empty tx_id"
         return result
@@ -339,7 +337,7 @@ async def ship_tier(
     arweave_uploader: ArweaveUploader,
     scratch_dir: str,
     titan_id: str,
-    encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
+    lock: BackupLock,
 ) -> TierShipResult:
     """Pack one tier's per-file diffs into a tarball + upload to Arweave."""
     result = build_tier(
@@ -351,7 +349,7 @@ async def ship_tier(
         return result
     return await upload_tier(
         result, arweave_uploader=arweave_uploader, titan_id=titan_id,
-        event_id=event_id, event_type=event_type, encryptor=encryptor,
+        event_id=event_id, event_type=event_type, lock=lock,
     )
 
 
@@ -373,7 +371,7 @@ async def run_unified_event(
     bus_emit: Optional[Callable[[str, dict], None]] = None,
     force_event_type: Optional[str] = None,
     force_trigger: Optional[str] = None,
-    encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
+    lock: BackupLock,
 ) -> EventShipResult:
     """One meditation-event ship cycle."""
     started = time.time()
@@ -426,7 +424,7 @@ async def run_unified_event(
                 ),
                 arweave_uploader=arweave_uploader,
                 scratch_dir=scratch_dir, titan_id=titan_id,
-                encryptor=encryptor,
+                lock=lock,
             )
             tier_results[tier_name] = r
             if r.error:
@@ -446,7 +444,7 @@ async def run_unified_event(
                 ),
                 arweave_uploader=arweave_uploader,
                 scratch_dir=scratch_dir, titan_id=titan_id,
-                encryptor=encryptor,
+                lock=lock,
             )
             tier_results["soul"] = r
             if r.error:
@@ -685,8 +683,7 @@ async def ship_staged_event(
     zk_committer: ZkCommitter,
     bus_emit: Optional[Callable[[str, dict], None]] = None,
     cleanup_scratch: bool = True,
-    encryptor: Optional[Callable[[bytes, str], tuple[bytes, str]]] = None,
-    path_uploader: Optional[Callable[[str, dict], "Awaitable[str]"]] = None,
+    lock: BackupLock,
 ) -> EventShipResult:
     """SHIP a pre-built StagedEvent (fast, on meditation)."""
     started = time.time()
@@ -733,8 +730,7 @@ async def ship_staged_event(
                 return out
             await upload_tier(
                 r, arweave_uploader=arweave_uploader, titan_id=titan_id,
-                event_id=event_id, event_type=event_type, encryptor=encryptor,
-                path_uploader=path_uploader)
+                event_id=event_id, event_type=event_type, lock=lock)
             if r.error:
                 out.errors.append(f"{tier_name}: {r.error}")
         out.tiers = tier_results

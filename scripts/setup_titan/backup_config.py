@@ -1,4 +1,4 @@
-"""Phase — mainnet backup posture: encryption + config-in-backup."""
+"""Phase — mainnet backup posture: permanent backups + config-in-backup."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,7 +13,7 @@ from .ui import cprint, section
 
 def run_backup_config_phase(install_root: Path, mode: Mode, *,
                             prompter: Prompter, default: bool = False) -> list[Result]:
-    """Set [backup].encryption_enabled + backup_config_toml for a mainnet install."""
+    """Permanent backups and the settings file in them, for a mainnet install."""
     if mode != Mode.MAINNET:
         return [Result("backup_config", "ok",
                        f"{mode.value}: sovereign Arweave backup + resurrection are "
@@ -38,34 +38,15 @@ def run_backup_config_phase(install_root: Path, mode: Mode, *,
         "permanent_backups", "warn", "off, nothing is spent",
         "If this machine is lost, his memory is lost too. Make copies, or switch them on: docs/operating/backup-recovery.md"))
 
-    # 1. Encryption — strongly recommended (curated ON under --default).
-    encrypt = True if default else prompter.confirm(
-        "encrypt_backups",
-        "Encrypt everything sent to Arweave? STRONGLY recommended — without it your "
-        "backed-up data is plaintext on permanent public storage",
-        default_yes=True)
-    if not set_by_dotted(cfg, "backup.encryption_enabled", "true" if encrypt else "false"):
-        return [Result("backup_config", "fail",
-                       "could not set [backup].encryption_enabled in config.toml",
-                       "config.toml may predate this key — re-seed from config.toml.example.")]
-    results.append(Result(
-        "encryption", "ok" if encrypt else "warn",
-        f"encryption_enabled = {str(encrypt).lower()}",
-        None if encrypt else "Plaintext Arweave — only safe if your data carries no secrets."))
-
-    # 2. config-in-backup — opt-in + warned.
+    # config-in-backup
     cprint("\n  config.toml holds ALL your settings — and your credentials. Including it "
-           "in the backup lets a resurrection restore a ready-to-run Titan, but it then "
-           "lives on Arweave.", role="text_strong")
-    if not encrypt:
-        cprint("  ⚠ Encryption is OFF — if you include config.toml, it (and every "
-               "credential in it) is PLAINTEXT on permanent public Arweave.",
-               role="warning", bold=True)
+           "in the backup lets a resurrection restore a ready-to-run Titan. Like all of the "
+           "backup it is encrypted; only his key opens it.", role="text_strong")
     include = (True if default else prompter.confirm(
         "backup_config_toml",
         "Include config.toml in your sovereign backup (so resurrection needs no "
         "re-configuration)?",
-        default_yes=encrypt))
+        default_yes=True))
     if not set_by_dotted(cfg, "backup.backup_config_toml", "true" if include else "false"):
         return [Result("backup_config", "fail",
                        "could not set [backup].backup_config_toml in config.toml",

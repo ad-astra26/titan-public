@@ -542,44 +542,42 @@ def _seed_backup_config(tmp_path):
     d = tmp_path / "titan_hcl"
     d.mkdir(parents=True, exist_ok=True)
     (d / "config.toml").write_text(
-        "[mainnet_budget]\nbackup_arweave_enabled = true\n[backup]\nencryption_enabled = false\nbackup_config_toml = false\n[backup.fund]\nenabled = true\n")
+        "[mainnet_budget]\nbackup_arweave_enabled = true\n[backup]\nbackup_config_toml = false\n[backup.fund]\nenabled = true\n")
     return tmp_path
 
 
 def test_backup_config_mainnet_opt_in(tmp_path):
     root = _seed_backup_config(tmp_path)
-    pr = ScriptedPrompter({"permanent_backups": True, "encrypt_backups": True, "backup_config_toml": True})
+    pr = ScriptedPrompter({"permanent_backups": True, "backup_config_toml": True})
     res = run_backup_config_phase(root, Mode.MAINNET, prompter=pr, default=False)
     assert all(r.severity != "fail" for r in res)
     txt = (root / "titan_hcl" / "config.toml").read_text()
-    assert "encryption_enabled = true" in txt
     assert "backup_config_toml = true" in txt
 
 
-def test_backup_config_mainnet_opt_out_warns(tmp_path):
+def test_backup_config_mainnet_without_the_settings_file(tmp_path):
     root = _seed_backup_config(tmp_path)
-    pr = ScriptedPrompter({"permanent_backups": True, "encrypt_backups": False, "backup_config_toml": False})
+    pr = ScriptedPrompter({"permanent_backups": True, "backup_config_toml": False})
     res = run_backup_config_phase(root, Mode.MAINNET, prompter=pr, default=False)
     txt = (root / "titan_hcl" / "config.toml").read_text()
-    assert "encryption_enabled = false" in txt
     assert "backup_config_toml = false" in txt
-    assert any(r.severity == "warn" for r in res)  # encryption-off surfaces a warn
+    assert all(r.severity == "ok" for r in res)
 
 
 def test_backup_config_default_does_not_prompt(tmp_path):
-    # --default curates (encrypt + include) WITHOUT prompting — an empty
+    # --default curates (include) WITHOUT prompting — an empty
     # ScriptedPrompter raises KeyError if any prompt is reached.
     root = _seed_backup_config(tmp_path)
     run_backup_config_phase(root, Mode.MAINNET, prompter=ScriptedPrompter({}), default=True)
     txt = (root / "titan_hcl" / "config.toml").read_text()
-    assert "encryption_enabled = true" in txt and "backup_config_toml = true" in txt
+    assert "backup_config_toml = true" in txt
 
 
 @pytest.mark.parametrize("answer,default,on", [(True, False, True), (False, False, False), (None, True, False)])
 def test_permanent_backups_only_when_his_maker_says_yes(tmp_path, answer, default, on):
     """Both switches together: backups without a deposit fail, a deposit without backups is money for nothing."""
     root = _seed_backup_config(tmp_path)
-    asked = ScriptedPrompter({} if default else {"permanent_backups": answer, "encrypt_backups": True, "backup_config_toml": True})
+    asked = ScriptedPrompter({} if default else {"permanent_backups": answer, "backup_config_toml": True})
     run_backup_config_phase(root, Mode.MAINNET, prompter=asked, default=default)
     cfg = tomllib.loads((root / "titan_hcl" / "config.toml").read_text())
     assert (cfg["mainnet_budget"]["backup_arweave_enabled"], cfg["backup"]["fund"]["enabled"]) == (on, on)
@@ -594,7 +592,7 @@ def test_backup_config_skipped_off_mainnet(tmp_path):
     root = _seed_backup_config(tmp_path)
     res = run_backup_config_phase(root, Mode.LOCAL, prompter=ScriptedPrompter({}), default=False)
     assert len(res) == 1 and "mainnet-only" in res[0].detail
-    assert "encryption_enabled = false" in (root / "titan_hcl" / "config.toml").read_text()
+    assert "backup_config_toml = false" in (root / "titan_hcl" / "config.toml").read_text()
 
 
 # ── — setup_titan --resurrect (sovereign on-chain recovery) ───────────

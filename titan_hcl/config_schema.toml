@@ -27,8 +27,6 @@
 "backup.auto_fund_target_runway_days" = {type="float", constraint=">0", reload="hot", owner=["backup"], sensitive=false}
 "backup.chained_incrementals" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
 "backup.dry_run_on_boot" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
-"backup.encryption_enabled" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}
-"backup.encryption_tier" = {type="str", constraint="", reload="hot", owner=["backup"], sensitive=false}
 "backup.fund.avg_uploads_per_day" = {type="float", constraint=">0", reload="hot", owner=["backup"], sensitive=false}
 "backup.fund.daily_cap_sol" = {type="float", constraint="0..1", reload="hot", owner=["backup"], sensitive=false}
 "backup.fund.enabled" = {type="bool", constraint="", reload="hot", owner=["backup"], sensitive=false}

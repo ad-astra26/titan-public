@@ -532,23 +532,13 @@ class RebirthBackup:
             logger.error("[Backup] Personality archive failed: %s", e)
             return None
 
-    def _build_v3_encryptor(self):
-        """Mode-B encryptor for the v=3 event pipeline."""
-        backup_cfg = get_params("backup") or {}
-        if not backup_cfg.get("encryption_enabled", False):
-            return None
-        from titan_hcl.logic.backup_crypto import (
-            load_keypair_bytes, derive_master_key, encrypt_component_tarball,
-        )
-        net_cfg = get_params("network") or {}
-        kp_path = net_cfg.get(
-            "wallet_keypair_path", "data/titan_identity_keypair.json")
-        kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
-        master = derive_master_key(kp_bytes, titan_pubkey)
-
-        def _encrypt(plaintext: bytes, component: str):
-            return encrypt_component_tarball(plaintext, master, component)
-        return _encrypt
+    def backup_lock(self):
+        """The one place that says which key his backups are locked and opened with. Raises when his key cannot be read:
+        then there is no backup, instead of an open one.
+        """
+        from titan_hcl.logic.backup_crypto import BackupLock
+        return BackupLock.from_key_file(
+            (get_params("network") or {}).get("wallet_keypair_path", "data/titan_identity_keypair.json"))
 
     # -------------------------------------------------------------------------
     # Backup Records (local verification)
@@ -902,11 +892,11 @@ class RebirthBackup:
             logger.error("[Backup] v=3 chain commit: empty components")
             return None
 
-        # Mode + Mode-A URL key
-        backup_cfg = get_params("backup") or {}
-        mode = "B" if backup_cfg.get("encryption_enabled", False) else "A"
         url_key = None
-        if mode == "A":
+        if not all(c.get("iv") for c in components):
+            if commit_state:
+                logger.error("[Backup] v=3 chain commit refused: a component of a new event is not encrypted")
+                return None
             try:
                 net_cfg = get_params("network") or {}
                 kp_path = net_cfg.get(
@@ -946,8 +936,8 @@ class RebirthBackup:
                     event_id=event_id, ts=int(ts), event_type=event_type,
                     tier=comp["tier"], archive_hash=comp["arc"],
                     merkle_root=event_merkle_root, arweave_tx=comp["tx_id"],
-                    mode=mode, prev_sig=prev_sig, url_key=url_key,
-                    iv_b64=comp.get("iv") if mode == "B" else None,
+                    mode="B" if comp.get("iv") else "A", prev_sig=prev_sig,
+                    url_key=url_key, iv_b64=comp.get("iv"),
                 )
             except Exception as e:
                 logger.error("[Backup] v=3 memo build failed (%s): %s",
@@ -1456,19 +1446,6 @@ class RebirthBackup:
                 if tx:
                     tx_meta[tx] = {"iv": sub.get("iv"), "component": comp,
                                    "arc": sub.get("merkle_root")}
-        cache: dict = {"master": None}
-
-        def _master_key():
-            if cache["master"] is None:
-                from titan_hcl.logic.backup_crypto import (
-                    load_keypair_bytes, derive_master_key)
-                cfg = get_params("backup") or {}
-                kp_path = cfg.get("wallet_keypair_path",
-                                  "data/titan_identity_keypair.json")
-                kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
-                cache["master"] = derive_master_key(kp_bytes, titan_pubkey)
-            return cache["master"]
-
         async def _fetch(tx_id: str) -> bytes:
             data = await store.fetch(tx_id)
             if not data:
@@ -1477,7 +1454,7 @@ class RebirthBackup:
             if meta and meta.get("iv"):
                 from titan_hcl.logic.backup_crypto import decrypt_component_tarball
                 data = decrypt_component_tarball(
-                    bytes(data), meta["iv"], _master_key(),
+                    bytes(data), meta["iv"], self.backup_lock().master,
                     meta["component"], meta["arc"])
             return bytes(data)
         return _fetch
@@ -1500,38 +1477,18 @@ class RebirthBackup:
                 if tx:
                     tx_meta[tx] = {"iv": sub.get("iv"), "component": comp,
                                    "arc": sub.get("merkle_root")}
-        cache: dict = {"master": None}
-
-        def _master_key():
-            if cache["master"] is None:
-                from titan_hcl.logic.backup_crypto import (
-                    load_keypair_bytes, derive_master_key)
-                cfg = get_params("backup") or {}
-                kp_path = cfg.get("wallet_keypair_path",
-                                  "data/titan_identity_keypair.json")
-                kp_bytes, titan_pubkey = load_keypair_bytes(kp_path)
-                cache["master"] = derive_master_key(kp_bytes, titan_pubkey)
-            return cache["master"]
-
         async def _fetch_to_file(tx_id: str, dest_path: str) -> bool:
             if chain is None:
                 return False
             meta = tx_meta.get(tx_id)
             if meta and meta.get("iv"):
+                # Encrypted: stream it to a file beside, then open it into dest.
                 ct_tmp = dest_path + ".ct"
                 ok = await chain.get_to_file(tx_id, ct_tmp)
                 if not ok:
                     return False
                 try:
-                    from titan_hcl.logic.backup_crypto import (
-                        decrypt_component_tarball)
-                    with open(ct_tmp, "rb") as f:
-                        ct = f.read()
-                    pt = decrypt_component_tarball(
-                        ct, meta["iv"], _master_key(),
-                        meta["component"], meta["arc"])
-                    with open(dest_path, "wb") as f:
-                        f.write(pt)
+                    await asyncio.to_thread(self.backup_lock().open_file, ct_tmp, dest_path, meta["component"], meta["arc"], meta["iv"])
                     return True
                 finally:
                     try:
@@ -2099,7 +2056,7 @@ class RebirthBackup:
         try:
             result = await worker.ship_event(
                 staged, manifest=manifest, zk_committer=_v3_chain_commit,
-                bus_emit=_bus_emit, encryptor=self._build_v3_encryptor())
+                bus_emit=_bus_emit, lock=self.backup_lock())
             if result.status == "stale_baseline":
                 logger.info(
                     "[Backup] staged event STALE (baseline moved since build) — discarding, stager will rebuild: %s", result.skipped_reason)

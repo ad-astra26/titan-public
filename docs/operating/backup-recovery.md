@@ -8,7 +8,7 @@
 
 ## Mainnet: he looks after it
 
-Permanent backups are off until you say yes, at the birth or later ([how](../setup-modes.md#what-he-may-spend)), because they cost real SOL. Then every day he packs what has changed, encrypts it if you said yes at the birth, and stores it on Arweave. A note on Solana says where it is and links to
+Permanent backups are off until you say yes, at the birth or later ([how](../setup-modes.md#what-he-may-spend)), because they cost real SOL. Then every day he packs what has changed, encrypts it so that only his key opens it, and stores it on Arweave. A note on Solana says where it is and links to
 the one before. He pays from his wallet; he fills up the deposit himself, at most 0.05 SOL a day. **When the wallet is empty,
 nothing is backed up.** How is it going?
 
