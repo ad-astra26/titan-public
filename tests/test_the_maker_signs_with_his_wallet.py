@@ -116,6 +116,7 @@ def test_the_certificate_is_signed_in_the_browser(ready):
     assert asyncio.run(line_of(str(old.pubkey()), chain)).chapters[0].ended_by == certificate and certificate in said[-1]
     assert asked == ["solana:devnet"] and "Looking for your wallet" in said[0], "it goes on listening for a wallet that starts late"
     assert "<b>a new key</b>" in seen["text"] and str(old.pubkey()) in seen["text"] and str(maker.pubkey()) in seen["text"]
+    assert "OKX Wallet cannot sign here" in seen["text"], "on the test network some wallets speak of too little SOL, and nobody would know why"
 
 
 def test_what_goes_wrong_is_said_and_can_be_tried_again(ready):

@@ -28,6 +28,7 @@
   <h1 id="title"></h1>
   <p id="intro">Your wallet signs one transaction. It pays nothing and sends nothing; this machine sends it afterwards.</p>
   <dl id="shown"></dl>
+  <p id="test" hidden>This is Solana's test network. OKX Wallet cannot sign here: it looks only at the main network and says there is not enough SOL. Use a wallet that you can switch to the test network.</p>
   <div id="act"></div>
   <p id="say" role="status" aria-live="polite"></p>
 </main>
@@ -52,6 +53,8 @@ for (const [k, v] of Object.entries({ ...facts.shown, "Your wallet": facts.addre
   const dt = document.createElement("dt"), dd = document.createElement("dd");
   dt.textContent = k; dd.textContent = v; $("shown").append(dt, dd);
 }
+
+$("test").hidden = facts.network === "mainnet";
 
 /* The Wallet Standard: a wallet that is there already answers our call, one that starts later calls us. Some need twenty seconds, so we go on listening. */
 const found = new Map();
