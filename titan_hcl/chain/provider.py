@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import abc
+import asyncio
 import hashlib
 import logging
 import os
@@ -9,6 +10,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Literal, Optional, Union
+
+from titan_hcl.chain.no_key_leaves import refuse_key_material
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +99,11 @@ class ArweaveChainProvider(ChainProvider):
     async def put(self, src: PutSource, *,
                   content_type: str = "application/octet-stream",
                   tags: Optional[dict] = None) -> str:
+        """The one door to Arweave. Raises `KeyMaterialRefused` before anything leaves when a key, or a part of one, is
+        in it.
+        """
         tags = tags or {}
+        await asyncio.to_thread(refuse_key_material, src if isinstance(src, str) else bytes(src), keypair_path=self._keypair_path)
         if self._devnet:
             return self._devnet_put(src, tags)
         from titan_hcl.utils.irys_persistent_client import get_daemon, IrysDaemonError

@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Iterable, Optional
 
+from titan_hcl.chain.no_key_leaves import KeyMaterialRefused, refuse_key_material
 from titan_hcl.logic import diff_encoders
 from titan_hcl.logic.backup_sqlite_snapshot import prepare_sqlite_snapshot
 from titan_hcl.logic.backup_event_tarball import (
@@ -299,6 +300,11 @@ async def upload_tier(
         "Event-Id": event_id,
         "Event-Type": event_type,
     }
+    try:
+        await asyncio.to_thread(refuse_key_material, result.tarball_path)      # before it is encrypted: afterwards nobody can look into it
+    except KeyMaterialRefused as e:
+        result.error = f"{result.tier}: a key is in it: {e}"
+        return result
     try:
         if encryptor is None and path_uploader is not None:
             # Mode-A streamed: upload the plaintext tarball straight from disk.
