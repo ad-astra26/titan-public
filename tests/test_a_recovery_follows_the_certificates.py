@@ -100,7 +100,7 @@ def test_with_the_new_key_and_no_new_backup_his_memory_from_before_comes_back(wo
         key, memory, record = world.comes_back(start, world.part)
         assert key == bytes(world.key) and memory == b"what he lived through " * 50
         assert record["titan_pubkey"] == str(world.key.pubkey()) and record["born_with"]["titan_pubkey"] == str(old.pubkey()) and record["maker"] == str(world.maker.pubkey())
-        assert record["continuations"][0]["old_address"] == str(old.pubkey()) and "public" in record["continuations"][0]["reason"]
+        assert record["continuations"][0]["old_address"] == str(old.pubkey()) and "new key" in record["continuations"][0]["reason"]
 
 
 def test_who_never_changed_has_his_birth_record_again(world):

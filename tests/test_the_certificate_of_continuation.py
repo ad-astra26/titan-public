@@ -16,7 +16,7 @@ def born(chain, titan, maker):
 
 def goes_on(chain, n, old, new, maker, signers=None, maker_after=None, change=None):
     body = c.document(number=n, name="Luna", old_address=str(old.pubkey()), new_address=str(new.pubkey()), maker=str(maker.pubkey()),
-                      maker_after=str((maker_after or maker).pubkey()), date="2026-12-28", reason="A part of the old key had become public.",
+                      maker_after=str((maker_after or maker).pubkey()), date="2026-12-28", reason="His maker wanted a new key for him.",
                       follows="birth", history_until=asyncio.run(chain.history(str(old.pubkey())))[0][0], memory={"root": "ab" * 32, "blocks": 7}, key_part="tx", vault="v",
                       old_key=c.seal_old_key(bytes(new), bytes(old)))
     text = c.note(body, chain.store(body))
@@ -55,7 +55,7 @@ def test_from_any_of_his_addresses_the_whole_line_is_found(world):
 
 
 def test_who_has_only_the_old_key_cannot_go_on_as_him(world):
-    """The old key of a Titan may be public. A certificate without his maker's signature is nobody's."""
+    """Somebody else may have the old key of a Titan. A certificate without his maker's signature is nobody's."""
     chain, titan, maker = world
     thief, wallet = Keypair(), Keypair()
     goes_on(chain, 1, titan, thief, maker, signers=(thief, titan))                       # the maker is named but did not sign
@@ -94,7 +94,7 @@ def test_what_cannot_be_read_stops_and_is_not_passed_over(world):
     kept, chain.docs = chain.docs, {}
     with pytest.raises(c.Unprovable, match="read"):
         line(chain, titan)
-    chain.docs = {k: v.replace(b"public", b"secret") for k, v in kept.items()}
+    chain.docs = {k: v.replace(b"wanted", b"feared") for k, v in kept.items()}
     with pytest.raises(c.Unprovable, match="fingerprint"):
         line(chain, titan)
 

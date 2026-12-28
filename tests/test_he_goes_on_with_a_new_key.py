@@ -94,7 +94,7 @@ def him(tmp_path, monkeypatch):
 
 
 def _all(change, sign):
-    asyncio.run(change().prepare("A part of his old key was public by mistake."))
+    asyncio.run(change().prepare("His maker wants a new key for him."))
     asyncio.run(change().certify(sign))
     asyncio.run(change().switch())
 
@@ -126,7 +126,7 @@ def test_a_cut_line_costs_nothing(him, n, arrives):
     """
     change, net, chain, old, _maker, seen, sign, _data = him
     net.break_at, net.arrives = len(chain.order) + n, arrives
-    for step in (lambda c: c.prepare("A part of his old key was public by mistake."), lambda c: c.certify(sign), lambda c: c.switch()):
+    for step in (lambda c: c.prepare("His maker wants a new key for him."), lambda c: c.certify(sign), lambda c: c.switch()):
         try:
             asyncio.run(step(change()))
         except T.Stop as e:
@@ -137,7 +137,7 @@ def test_a_cut_line_costs_nothing(him, n, arrives):
 
 def test_a_break_while_his_files_change_is_finished_by_the_same_command(him, monkeypatch):
     change, _net, _chain, old, _maker, _seen, sign, data = him
-    asyncio.run(change().prepare("A part of his old key was public by mistake."))
+    asyncio.run(change().prepare("His maker wants a new key for him."))
     asyncio.run(change().certify(sign))
     real, count = T._write, [0]
 
@@ -155,7 +155,7 @@ def test_a_break_while_his_files_change_is_finished_by_the_same_command(him, mon
 
 def test_only_his_maker_can_sign(him):
     change, net, chain, old, _maker, _seen, _sign, data = him
-    asyncio.run(change().prepare("A part of his old key was public by mistake."))
+    asyncio.run(change().prepare("His maker wants a new key for him."))
 
     async def thief(_tx, message):
         return bytes(old.sign_message(message))
@@ -169,7 +169,7 @@ def test_only_his_maker_can_sign(him):
 
 def test_he_must_be_stopped(him, monkeypatch):
     change, _net, _chain, _old, _maker, _seen, sign, _data = him
-    asyncio.run(change().prepare("A part of his old key was public by mistake."))
+    asyncio.run(change().prepare("His maker wants a new key for him."))
     with socket.socket(socket.AF_UNIX) as s:
         s.bind("/tmp/titan_bus_luna-test-lives.sock")
         s.listen()
