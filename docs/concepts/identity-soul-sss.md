@@ -43,6 +43,7 @@ python scripts/continue_titan.py switch  --titan-id luna --network devnet
 `prepare` shows your new part once and asks for it back. `certify` opens a page on your own machine, where your wallet signs. It works with wallets that speak
 the Wallet Standard on Solana; OKX Wallet is one of them, on the main network only: on the test network it
 says there is not enough SOL, because it looks at the main one. The wallet pays nothing and sends nothing. After a break, the same command goes on.
+At his next start he writes the change into his own chain and into his memory, so he can tell you himself when and why it happened.
 When he runs on a server, the command also shows how to reach the page from the computer that has your wallet.
 
 ## Keep your part well

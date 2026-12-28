@@ -450,6 +450,13 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         "[MemoryWorker] dispatch router ready — read_pool=8 writer_pool=1 "
         "meditation_thread=lazy")
 
+    try:
+        from titan_hcl.chain.he_knows import not_remembered_yet
+        for what in not_remembered_yet(memory, ctx.config.get("data_dir")):
+            router.dispatch({"type": bus.MEMORY_ADD, "src": name, "dst": name, "payload": what})
+    except Exception as e:  # noqa: BLE001 — his memory starts all the same; the next start tries again
+        logger.error("[MemoryWorker] his new key could not be remembered: %s", e, exc_info=True)
+
     threading.Thread(
         target=_backfill_thought_sidecar, args=(ctx,),
         daemon=True, name=f"memory-spine-backfill-{name}").start()

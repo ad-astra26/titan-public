@@ -785,6 +785,13 @@ class TimeChain:
                 conv_id, block.header.block_height, len(chat), merkle_root[:16])
         return block
 
+    def has_block_of(self, source: str, db_ref: str) -> bool:
+        conn = sqlite3.connect(str(self._index_db_path))
+        try:
+            return conn.execute("SELECT 1 FROM block_index WHERE source=? AND db_ref=? LIMIT 1", (source, db_ref)).fetchone() is not None
+        finally:
+            conn.close()
+
     @property
     def has_genesis(self) -> bool:
         tip = self._fork_tips.get(FORK_MAIN, (-1, b""))

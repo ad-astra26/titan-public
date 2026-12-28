@@ -125,6 +125,13 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         logger.warning("[TimeChain] conversation legacy anchor skipped: %s",
                        _anchor_err)
 
+    try:
+        from titan_hcl.chain.he_knows import write_into_his_chain
+        if n := write_into_his_chain(tc, "data"):
+            logger.info("[TimeChain] his new key stands in his chain (%d block(s))", n)
+    except Exception as e:  # noqa: BLE001 — his chain starts all the same; the next start tries again
+        logger.error("[TimeChain] his new key could not be written into his chain: %s", e, exc_info=True)
+
     _send_heartbeat()
 
     # ── State tracking ──
