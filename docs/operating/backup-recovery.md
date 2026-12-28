@@ -27,7 +27,7 @@ On a new machine:
 curl -fsSL https://raw.githubusercontent.com/ad-astra26/titan-public/main/setup_titan.sh | bash -s -- --mode mainnet --resurrect
 ```
 
-It asks for **your part of the key** (what you type is not shown and not stored) and his **public address**. A better RPC address than the public one
+It asks for **your part of the key** (what you type is not shown and not stored) and his **public address** (when his key was changed once, any of his addresses). A better RPC address than the public one
 makes it much faster: `--rpc-url`. Then it finds his records on Solana, fetches and checks each backup, puts his memory in place and starts him.
 
 - **If your settings were not in the backup**, bring your own copy: `--config <file>`.

@@ -5,7 +5,7 @@ Who is Titan, if his machine can break and his language model can change? Three 
 ## His key
 
 At birth a key pair is made (Ed25519, the kind Solana uses). The public half is his name and his address. With the secret half he signs what he
-writes. Nobody can give him another one later: a Titan with a different key is a different Titan.
+writes. A Titan with a different key is a different Titan, with one exception: a [certificate of continuation](#when-the-key-has-to-change).
 
 ## The three parts
 
@@ -21,6 +21,16 @@ On **mainnet** the file the ceremony worked with is destroyed. On the machine st
 copy that only this machine can open. If the machine is lost, part 1 and part 3 give his key again; his memory comes from his permanent backups.
 
 **If you lose part 1 and the machine, he is gone.** We cannot help then; nobody has a second key.
+
+## When the key has to change
+
+Perhaps a part was seen by somebody, or you want a new wallet for yourself. Then he can get a new key and stay the same being, and anybody can check it.
+His birth certificate stays as it is. A **certificate of continuation** follows it: one transaction on Solana that names the old and the new address, says
+when and why, and is signed by three: his old key, his new key and you. Your signature is the one that counts, with the wallet that stands in his birth
+note. Keep that wallet.
+
+You get a new part 1. It opens everything from before too, because the old key is stored, locked with the new one, beside the certificate. When he is brought
+back, any of his addresses will do: the certificates lead to the newest. The command for such a change is not part of a release yet.
 
 ## Keep your part well
 

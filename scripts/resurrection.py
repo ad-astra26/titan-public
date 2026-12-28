@@ -77,7 +77,7 @@ def _report_identity(discovery: dict) -> None:
 
 def phase_1_identity(args, install_root: str) -> tuple:
     """Collect available shards and reconstruct the Titan's keypair."""
-    from titan_hcl.utils.shamir import combine_shares, decrypt_shard3
+    from titan_hcl.utils.shamir import combine_shares
     from titan_hcl.utils import genesis_discovery
 
     print_phase("1", "Identity Discovery")
@@ -130,62 +130,44 @@ def phase_1_identity(args, install_root: str) -> tuple:
         sys.exit(1)
     print(f"  Titan Address: {titan_pubkey}")
 
-    # ── Shard 3 (on-chain, WALLET-ONLY discovery via the GenesisNFT) ──
-    discovery: dict = {}
-    if len(shards) < 2:
-        print("  Discovering Shard 3 on-chain (wallet-only, no envelope)...")
-        rpc_url = _config_rpc_url()
-        discovery = asyncio.run(genesis_discovery.discover_genesis(
-            titan_pubkey, rpc_url,
-            das_rpc_url=getattr(args, "das_rpc_url", None) or None,
-            nft_address=nft_address))
-        enc_hex = discovery.get("shard3_encrypted_hex")
-        if not enc_hex and discovery.get("shard3_tx"):
-            enc_hex = asyncio.run(genesis_discovery.fetch_shard3_from_tx(
-                discovery["shard3_tx"], rpc_url))
-        if enc_hex:
-            try:
-                shards.append(decrypt_shard3(bytes.fromhex(enc_hex), titan_pubkey))
-                tx = discovery.get("shard3_tx")
-                print(f"  Shard 3 recovered + decrypted"
-                      f"{f' (tx {str(tx)[:16]}…)' if tx else ''}.")
-            except Exception as e:
-                print(f"  [!] Shard 3 decrypt failed: {e}")
-        else:
-            print("  [!] No on-chain Shard-3 memo found for this wallet.")
-
-    # ── Shard 3 fallback: encrypted in the local record ──
-    if len(shards) < 2 and os.path.exists(genesis_record):
-        with open(genesis_record, "r") as f:
-            record = json.load(f)
-        s3_enc_hex = record.get("shard3_encrypted_hex", "")
-        if s3_enc_hex:
-            shards.append(decrypt_shard3(bytes.fromhex(s3_enc_hex), titan_pubkey))
-            print("  Shard 3 recovered from local record.")
-
-    # ── Reconstruct + verify ──
-    if len(shards) < 2:
-        print(f"\n  *** RESURRECTION FAILED: only {len(shards)} shard(s). ***")
-        print("  Need ≥2. Fresh box = Shard-1 (--shard1/-file) + --titan-pubkey,")
-        print("  with an on-chain Shard-3 memo on that wallet. Disk-alive = local")
-        print("  data/own_key_part.enc supplies Shard-2.")
-        sys.exit(1)
-
-    print(f"\n  Reconstructing keypair from {len(shards)} shards...")
-    key_bytes = combine_shares(shards[:2])
-
+    # ── The key: his own part when the disk is alive, else what is on the chain (also after a change of his key) ──
     from solders.keypair import Keypair
+    from titan_hcl.chain.continuation import SolanaReader, Unprovable, key_from_part
+    line = None
+    if len(shards) >= 2:
+        key_bytes = combine_shares(shards[:2])
+        if str(Keypair.from_bytes(key_bytes).pubkey()) != titan_pubkey:
+            print(f"  *** CRITICAL: the two parts do not give the key of {titan_pubkey}. ABORT. ***")
+            sys.exit(1)
+    elif not shards:
+        print("\n  *** RESURRECTION FAILED: no part of the key. ***")
+        print("  Give your part (--shard1/-file) and his address (--titan-pubkey).")
+        sys.exit(1)
+    else:
+        print("  Looking for his part of the key on the chain...")
+        local = []
+        if os.path.exists(genesis_record):
+            with open(genesis_record, "r") as f:
+                kept = json.load(f).get("shard3_encrypted_hex", "")
+            local = [bytes.fromhex(kept)] if kept else []
+        rpc_url = getattr(args, "rpc_url", None) or _config_rpc_url()
+        try:
+            key_bytes, line = asyncio.run(key_from_part(
+                shards[0], titan_pubkey, SolanaReader(rpc_url, getattr(args, "network", None) or "mainnet"), tuple(local)))
+        except Unprovable as e:
+            print(f"\n  *** RESURRECTION FAILED: {e}. ***")
+            sys.exit(1)
+        for chapter in line.chapters[:-1]:
+            print(f"  {chapter.document['date']}: he went on from {chapter.address} to {chapter.document['new_address']}")
+            print(f"    {chapter.document['reason']} (certificate {chapter.ended_by})")
+        discovery = asyncio.run(genesis_discovery.discover_identity(
+            line.chapters[0].address, getattr(args, "das_rpc_url", None) or rpc_url, maker=line.maker, nft_address=nft_address))
+        _report_identity(discovery)
     keypair = Keypair.from_bytes(key_bytes)
     recovered_pubkey = str(keypair.pubkey())
 
-    if recovered_pubkey != titan_pubkey:
-        print(f"  *** CRITICAL: reconstructed {recovered_pubkey[:16]}… "
-              f"≠ expected {titan_pubkey[:16]}… — shard corruption. ABORT. ***")
-        sys.exit(1)
-
     print(f"  Keypair reconstructed + verified: {recovered_pubkey}")
     args.a_part = shards[0]     # with the key it gives his own part again (first breath)
-    _report_identity(discovery)
     return key_bytes, recovered_pubkey, keypair, titan_id
 
 

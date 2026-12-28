@@ -114,7 +114,7 @@ def main(argv: Optional[list] = None) -> int:
         from types import SimpleNamespace
         given = SimpleNamespace(shard1=shard1, shard1_file=None, shard2_local=False,
                                 titan_id=args.titan, titan_pubkey=args.titan_pubkey,
-                                das_rpc_url=args.das_rpc_url)
+                                das_rpc_url=args.das_rpc_url, rpc_url=args.rpc_url, network=args.network)
         key_bytes, titan_pubkey, _kp, titan_id = _res.phase_1_identity(given, install_root)
     except SystemExit:
         _print("Identity recovery failed (see above).")

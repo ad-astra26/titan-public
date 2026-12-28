@@ -406,11 +406,10 @@ def restore_body_from_chain(
                                     rpc_url=rpc_url or "")
     arc_to_target = build_arc_to_target(scratch_container)
 
-    async def _sig_lister() -> list:
-        return await provider.list_memos(titan_pubkey, limit=None)
-
-    async def _memo_fetcher(sig: str) -> Optional[str]:
-        return await provider.read_memo(sig)
+    # Who he is, over every change of his key. A note counts only when his own address signed it: anybody can write one that names him.
+    from titan_hcl.chain.continuation import SolanaReader, Unprovable, bring_record_up_to_date, his_part_on_the_chain, line_of, open_old_key, signed_notes
+    from titan_hcl.utils.solana_client import DEFAULT_MAINNET_RPC
+    reader = SolanaReader(rpc_url or DEFAULT_MAINNET_RPC, network)
 
     async def _arweave_fetch(tx_id: str) -> bytes:
         data = await provider.get_bytes(tx_id)
@@ -421,19 +420,44 @@ def restore_body_from_chain(
     async def _arweave_fetch_to_file(tx_id: str, dest_path: str) -> bool:
         return await provider.get_to_file(tx_id, dest_path)
 
-    result = asyncio.run(resurrect_from_chain(
-        titan_id=titan_id, keypair_bytes=key_bytes, titan_pubkey=titan_pubkey,
-        sig_lister=_sig_lister, memo_fetcher=_memo_fetcher,
-        arweave_fetch=_arweave_fetch, arc_to_target=arc_to_target,
-        scratch_dir=scratch_data,
-        # Streaming fetch-to-disk — constant memory for multi-hundred-MB tarballs
-        # (the bytes seam above is the test/fallback path).
-        arweave_fetch_to_file=_arweave_fetch_to_file,
-        best_effort=best_effort,
-        verbose=verbose))
+    async def _from(address: str, key: bytes, until: Optional[str]) -> ResurrectionResult:
+        async def _sig_lister() -> list:
+            sigs = [s for s, notes in await reader.history(address) if notes or s == until]
+            if until and until not in sigs:
+                raise Unprovable(f"the certificate says his own history ends with {until}, and this RPC server does not list it")
+            return sigs[sigs.index(until):] if until else sigs      # newest first: what was written after `until` is not his any more
+
+        async def _memo_fetcher(sig: str) -> Optional[str]:
+            signers, notes = signed_notes(await reader.transaction(sig))
+            return next((n for n in notes if n.startswith("v=3;")), None) if address in signers else None
+
+        return await resurrect_from_chain(
+            titan_id=titan_id, keypair_bytes=key, titan_pubkey=address,
+            sig_lister=_sig_lister, memo_fetcher=_memo_fetcher,
+            arweave_fetch=_arweave_fetch, arc_to_target=arc_to_target,
+            scratch_dir=scratch_data,
+            # Streaming fetch-to-disk — constant memory for multi-hundred-MB tarballs
+            # (the bytes seam above is the test/fallback path).
+            arweave_fetch_to_file=_arweave_fetch_to_file,
+            best_effort=best_effort,
+            verbose=verbose)
+
+    async def _newest_backup():
+        line, key = await line_of(titan_pubkey, reader), key_bytes
+        got = await _from(line.newest, key, None)
+        for chapter in reversed(line.chapters[:-1]):
+            if got.halt_reason != HALT_NO_CHAIN:
+                break
+            _print(f"No backup from {chapter.document['new_address'][:8]}… yet; the newest one from before the change of his key is used.")
+            key = open_old_key(key, chapter.document)
+            got = await _from(chapter.address, key, chapter.document["history_until"])
+        return line, got, await his_part_on_the_chain(line.newest, reader)
+
+    line, result, key_part = asyncio.run(_newest_backup())
 
     if result.status in ("resurrected", "resurrected_partial") and commit:
         _atomic_swap_into_data(scratch_data, install_root)
+        bring_record_up_to_date(os.path.join(install_root, "data"), line, titan_id=titan_id, network=network, key_part=key_part)
         # tidy the now-empty scratch container
         try:
             if os.path.isdir(scratch_container) and not os.listdir(scratch_container):

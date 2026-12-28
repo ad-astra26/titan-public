@@ -92,6 +92,7 @@ def run_restore(
     args = SimpleNamespace(
         shard1=shard1, shard1_file=shard1_file, shard2_local=False,
         titan_id=titan_id, titan_pubkey=titan_pubkey, das_rpc_url=das_rpc_url,
+        rpc_url=rpc_url, network=network,
     )
 
     try:

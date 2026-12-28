@@ -318,8 +318,8 @@ def _send_memo(net_config: dict, keypair, memo_text: str, *,
 # ── Pure memo builders (the canonical on-chain text — testable, no I/O) ────────
 
 def build_shard3_memo(encrypted_shard3: bytes) -> str:
-    """Falls back to a hash-only memo if the encrypted shard would overflow the 566-byte memo limit (discover_genesis
-    reads `TITAN_GENESIS_SHARD3_HASH:` as not-on-chain-recoverable).
+    """Falls back to a hash-only memo if the encrypted shard would overflow the 566-byte memo limit (a recovery reads
+    `TITAN_GENESIS_SHARD3_HASH:` as not-on-chain-recoverable).
     """
     data_b64 = base64.b64encode(encrypted_shard3).decode()
     memo = f"TITAN|SHARD3|v=2.0|data={data_b64}"
@@ -342,7 +342,7 @@ def build_genesis_memo(titan_pubkey: str, maker: str, nft_address: str,
     Links pubkey + maker + nft + art.
     """
     return (f"TITAN:GENESIS|pubkey={titan_pubkey[:16]}|"
-            f"maker={(maker or '')[:8]}|nft={(nft_address or '')[:16]}|"
+            f"maker={maker or ''}|nft={(nft_address or '')[:16]}|"
             f"art={(art_hash or '')[:16]}")
 
 

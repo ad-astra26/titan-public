@@ -1,4 +1,6 @@
-"""utils/genesis_discovery.py — Wallet-only genesis discovery for resurrection."""
+"""What stands on the chain about a Titan's birth: how the note with a part of his key looks, and his birth
+certificate (NFT).
+"""
 from __future__ import annotations
 
 import logging
@@ -13,10 +15,6 @@ _SHARD3_PIPE_PREFIX = "TITAN|SHARD3|"
 _SHARD3_HASH_PREFIX = "TITAN_GENESIS_SHARD3_HASH:"
 # The GenesisNFT mint name (genesis_ceremony.py mints "Titan Soul Gen 1").
 _GENESIS_NFT_NAME_HINTS = ("titan soul", "titan genesis", "sovereign soul")
-# A full paginated wallet walk caps at this many pages (1000 sigs/page) so a
-# pathological history can't loop forever. 50 pages = 50k sigs ≫ any real wallet.
-_MAX_SIG_PAGES = 50
-_SIG_PAGE_LIMIT = 1000
 
 
 async def _rpc(client, rpc_url: str, method: str, params: list) -> dict:
@@ -64,62 +62,6 @@ def _extract_shard3_hex(memo: object) -> Optional[str]:
     return None
 
 
-async def find_shard3_anchor(titan_pubkey: str, rpc_url: str) -> Optional[dict]:
-    """Walk the wallet's full signature history for the Shard-3 memo."""
-    import httpx
-
-    before: Optional[str] = None
-    pages = 0
-    async with httpx.AsyncClient(timeout=20) as client:
-        while pages < _MAX_SIG_PAGES:
-            pages += 1
-            params: list = [titan_pubkey, {"limit": _SIG_PAGE_LIMIT}]
-            if before:
-                params[1]["before"] = before
-            body = await _rpc(client, rpc_url, "getSignaturesForAddress", params)
-            sigs = body.get("result") or []
-            if not sigs:
-                break
-            for entry in sigs:
-                enc = _extract_shard3_hex(entry.get("memo"))
-                if enc:
-                    sig = entry.get("signature")
-                    logger.info("[genesis_discovery] Shard-3 memo found at %s "
-                                "(page %d).", str(sig)[:16], pages)
-                    return {"shard3_tx": sig, "encrypted_hex": enc}
-            before = sigs[-1].get("signature")
-            if not before:
-                break
-        logger.warning("[genesis_discovery] Shard-3 memo not found in %d page(s) "
-                        "of wallet history.", pages)
-    return None
-
-
-async def fetch_shard3_from_tx(shard3_tx: str, rpc_url: str) -> Optional[str]:
-    """Fetch a known Shard-3 anchor TX and extract the encrypted-shard hex."""
-    import httpx
-
-    async with httpx.AsyncClient(timeout=20) as client:
-        body = await _rpc(client, rpc_url, "getTransaction", [
-            shard3_tx,
-            {"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0},
-        ])
-    result = body.get("result")
-    if not result:
-        return None
-    # Memo program data surfaces in logMessages and in parsed instructions.
-    for msg in result.get("meta", {}).get("logMessages", []) or []:
-        enc = _extract_shard3_hex(msg)
-        if enc:
-            return enc
-    message = result.get("transaction", {}).get("message", {})
-    for ix in message.get("instructions", []) or []:
-        enc = _extract_shard3_hex(ix.get("parsed"))
-        if enc:
-            return enc
-    return None
-
-
 def _is_genesis_asset(asset: dict) -> bool:
     """Heuristic match for the GenesisNFT among a wallet's DAS assets."""
     content = asset.get("content", {}) or {}
@@ -128,8 +70,8 @@ def _is_genesis_asset(asset: dict) -> bool:
     return any(h in name for h in _GENESIS_NFT_NAME_HINTS)
 
 
-async def find_genesis_nft(titan_pubkey: str, das_rpc_url: str) -> Optional[dict]:
-    """Enumerate the wallet's DAS assets and return the GenesisNFT asset."""
+async def find_genesis_nfts(titan_pubkey: str, das_rpc_url: str) -> list[dict]:
+    """Every asset of the wallet that is named like a birth certificate."""
     import httpx
 
     async with httpx.AsyncClient(timeout=20) as client:
@@ -141,18 +83,16 @@ async def find_genesis_nft(titan_pubkey: str, das_rpc_url: str) -> Optional[dict
         except Exception as e:
             logger.info("[genesis_discovery] getAssetsByOwner unavailable "
                         "(non-DAS RPC?): %s", e)
-            return None
+            return []
     if "error" in body:
         logger.info("[genesis_discovery] DAS error (non-DAS RPC?): %s",
                     body.get("error"))
-        return None
+        return []
     items = (body.get("result") or {}).get("items") or []
-    for asset in items:
-        if _is_genesis_asset(asset):
-            return asset
-    logger.warning("[genesis_discovery] No GenesisNFT among %d owned asset(s).",
-                   len(items))
-    return None
+    found = [asset for asset in items if _is_genesis_asset(asset)]
+    if not found:
+        logger.warning("[genesis_discovery] No GenesisNFT among %d owned asset(s).", len(items))
+    return found
 
 
 async def get_asset(nft_address: str, das_rpc_url: str) -> Optional[dict]:
@@ -224,35 +164,14 @@ async def read_nft_identity(asset: dict) -> dict:
     return out
 
 
-async def discover_genesis(
-    titan_pubkey: str,
-    rpc_url: str,
-    *,
-    das_rpc_url: Optional[str] = None,
-    nft_address: Optional[str] = None,
-) -> dict:
-    """Wallet-only discovery orchestrator."""
-    das_url = das_rpc_url or rpc_url
-    out: dict = {}
-
-    asset = None
-    if nft_address:
-        asset = await get_asset(nft_address, das_url)
-    if asset is None:
-        asset = await find_genesis_nft(titan_pubkey, das_url)
-    if asset is not None:
-        out["nft_address"] = asset.get("id") or nft_address
-        ident = await read_nft_identity(asset)
-        out.update({k: v for k, v in ident.items() if v is not None})
-
-    if out.get("shard3_tx") and not out.get("shard3_encrypted_hex"):
-        enc = await fetch_shard3_from_tx(out["shard3_tx"], rpc_url)
-        if enc:
-            out["shard3_encrypted_hex"] = enc
-    if not out.get("shard3_encrypted_hex"):
-        anchor = await find_shard3_anchor(titan_pubkey, rpc_url)
-        if anchor:
-            out["shard3_tx"] = anchor["shard3_tx"]
-            out["shard3_encrypted_hex"] = anchor["encrypted_hex"]
-
-    return out
+async def discover_identity(birth_address: str, das_rpc_url: str, *, maker: Optional[str], nft_address: Optional[str] = None) -> dict:
+    """What his birth certificate says of him (constitution, birth DNA). Only for the report; nothing is restored by
+    it.
+    """
+    seen = [await get_asset(nft_address, das_rpc_url)] if nft_address else []
+    for asset in [a for a in seen if a] or await find_genesis_nfts(birth_address, das_rpc_url):
+        said = await read_nft_identity(asset)
+        if said and (maker is None or said.get("maker") == maker):
+            return {"nft_address": asset.get("id") or nft_address, **{k: v for k, v in said.items() if v is not None}}
+        logger.warning("[genesis_discovery] %s looks like a birth certificate but names another maker; left out", asset.get("id"))
+    return {}
