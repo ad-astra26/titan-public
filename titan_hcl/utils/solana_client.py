@@ -1361,6 +1361,14 @@ async def _rpc_post(rpc_url: str, method: str, params: list) -> dict:
     return body
 
 
+def is_confirmed(confirmation_status) -> bool:
+    """Is a transaction with this `confirmation_status` in the chain for good (confirmed or final)? Compares values,
+    not their names as text.
+    """
+    from solders.transaction_status import TransactionConfirmationStatus as Status
+    return confirmation_status in (Status.Confirmed, Status.Finalized)
+
+
 async def get_signatures_for_address(
     pubkey: str,
     *,

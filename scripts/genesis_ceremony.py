@@ -146,6 +146,16 @@ def load_ceremony_inputs(*, skip_onchain: bool) -> dict:
     }
 
 
+def write_key_during_birth(key_bytes: bytes) -> None:
+    """The key file of the ceremony, from its first moment readable by its owner only (0600), whatever lay there
+    before.
+    """
+    if os.path.exists(KEY_DURING_BIRTH):
+        os.remove(KEY_DURING_BIRTH)
+    with os.fdopen(os.open(KEY_DURING_BIRTH, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        json.dump(list(key_bytes), f)
+
+
 def generate_keypair() -> tuple:
     """Generate a new Ed25519 Solana keypair."""
     from solders.keypair import Keypair
@@ -353,6 +363,7 @@ def store_shard3_onchain(net_config: dict, keypair, encrypted_shard3: bytes, *,
 def _confirm_signature(client, sig_str: str, timeout_s: float = 120.0) -> bool:
     """Poll get_signature_statuses until confirmed/finalized or timeout."""
     from solders.signature import Signature as SoldersSig
+    from titan_hcl.utils.solana_client import is_confirmed
     sig = SoldersSig.from_string(sig_str)
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -362,11 +373,7 @@ def _confirm_signature(client, sig_str: str, timeout_s: float = 120.0) -> bool:
             if status.err is not None:
                 print(f"  [!] Vault TX failed on-chain: {status.err}")
                 return False
-            conf = status.confirmation_status
-            if conf is not None and str(conf).lower() in (
-                "confirmed", "finalized",
-                "confirmationstatus.confirmed", "confirmationstatus.finalized",
-            ):
+            if is_confirmed(status.confirmation_status):
                 return True
         time.sleep(2.0)
     print(f"  [!] Vault TX confirmation timeout ({timeout_s:.0f}s).")
@@ -657,8 +664,7 @@ def main():
     print_phase(2, "Identity Creation")
     print("  Generating the Titan's NEW Ed25519 keypair (birth always generates)...")
     key_bytes, titan_pubkey, keypair = generate_keypair()
-    with open(KEY_DURING_BIRTH, "w") as f:
-        json.dump(list(key_bytes), f)
+    write_key_during_birth(key_bytes)
     print(f"  Titan Public Address: {titan_pubkey}")
     print("  Temporary keypair saved: authority.json")
 

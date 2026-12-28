@@ -42,6 +42,7 @@ def _check_pda_exists(client, pda) -> bool:
 def _confirm_signature(client, sig_str: str, timeout_s: float = 60.0) -> bool:
     """Poll get_signature_statuses until confirmed/finalized or timeout."""
     from solders.signature import Signature as SoldersSig
+    from titan_hcl.utils.solana_client import is_confirmed
     sig = SoldersSig.from_string(sig_str)
     deadline = time.time() + timeout_s
     while time.time() < deadline:
@@ -53,10 +54,7 @@ def _confirm_signature(client, sig_str: str, timeout_s: float = 60.0) -> bool:
                           sig_str[:24], status.err)
                 return False
             confirmation = status.confirmation_status
-            if confirmation is not None and str(confirmation).lower() in (
-                "confirmed", "finalized", "confirmationstatus.confirmed",
-                "confirmationstatus.finalized",
-            ):
+            if is_confirmed(confirmation):
                 log.info("[init_vault_pda] TX confirmed (%s): %s",
                          confirmation, sig_str[:24])
                 return True
