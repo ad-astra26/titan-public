@@ -324,6 +324,7 @@ def apply_event_components(
     arweave_fetch_skipped_sync: Optional[Callable[[str], bytes]] = None,
     verify_patch_hash: bool = True,
     best_effort: bool = False,
+    prove_unchanged: bool = False,
 ) -> dict:
     """Unpack each component tarball and apply per-file diffs into target_dir."""
     result = {"restored_files": 0, "errors": [], "warnings": [], "skipped": [],
@@ -344,6 +345,8 @@ def apply_event_components(
                         shutil.copyfile(same, target_path + ".restoring")
                         os.replace(target_path + ".restoring", target_path)
                         result["applied"].append(f"{component}/{arc_name}")
+                    elif prove_unchanged and not (os.path.exists(target_path) and _sha256_file(target_path) == file_meta.get("merkle_root")):
+                        result["skipped"].append(f"{component}/{arc_name}")
                     continue
 
                 scratch_path = target_path + ".restoring"

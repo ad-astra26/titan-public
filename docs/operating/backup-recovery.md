@@ -34,7 +34,8 @@ list. It works without an address of your own, but the free archive needs about 
 `--rpc-url`.
 
 - **If your settings were not in the backup**, bring your own copy: `--config <file>`.
-- **If a part of the backup is damaged**, `--best-effort` takes what can be saved and lists the rest.
+- **If a part of the backup is damaged**, he comes back with everything that is proven whole, and `data/recovery_report.txt` says what is missing or older.
+- **If something cannot be reached** (a busy server), the recovery stops, and you try again later: going on would bring him back older than necessary. `--best-effort` goes on all the same.
 - **To rehearse** while he still lives elsewhere: `--verify-only`. That copy writes nothing to a blockchain and sends nothing out.
 
 **Two copies of one Titan must never live at the same time.** They would write to the same chain and wallet and get in each other's way.

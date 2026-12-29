@@ -301,11 +301,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="With --resurrect: boot in RECOVERY observation mode (no "
                          "on-chain writes / backups / X) — the live restore-test guard.")
     pi.add_argument("--best-effort", action="store_true",
-                    help="With --resurrect: recover the MAXIMUM restorable state from a "
-                         "partially-broken chain (an unreplayable per-file diff is logged "
-                         "+ skipped — file keeps last-good bytes — instead of a strict "
-                         "halt). Status becomes resurrected_partial. Use when a strict "
-                         "restore halts on chain damage (e.g. stale per-file hashes).")
+                   help="With --resurrect: go on when something cannot be reached now (a note on Solana, a file on Arweave). He may then come back older than he could; what is damaged is left out and named without this.")
     pi.add_argument("--rpc-url", default=None,
                     help="With --resurrect: Solana RPC for the chain walk "
                          "(default: public mainnet-beta). Prompted if omitted.")

@@ -8,7 +8,7 @@ from typing import Callable, Iterable, Optional
 from . import diff_encoders
 from .diff_encoders import full_ship
 from .backup_event_tarball import FileDiffSpec, pack_event_tarball
-from .backup_restore import apply_event_components
+from .backup_restore import FirstCopies, apply_event_components
 from .backup_sqlite_snapshot import (
     is_sqlite_file,
     snapshot_dest_for,
@@ -57,7 +57,7 @@ class DiffEngine:
                 ts_unix=ts_unix, extra_metadata=extra_metadata))
 
     async def apply(self, components: dict, target_dir: str,
-                    arc_to_target: Callable[[str, str], str], *,
+                    arc_to_target: Callable[[str, str], str], first: FirstCopies, *,
                     verify_patch_hash: bool = True, best_effort: bool = False,
                     arweave_fetch_skipped_sync: Optional[Callable[[str], bytes]] = None
                     ) -> dict:
@@ -65,5 +65,5 @@ class DiffEngine:
         library as build.
         """
         return await asyncio.to_thread(
-            apply_event_components, components, target_dir, arc_to_target,
+            apply_event_components, components, target_dir, arc_to_target, first,
             arweave_fetch_skipped_sync, verify_patch_hash, best_effort)

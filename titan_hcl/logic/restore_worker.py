@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import shutil
 import threading
@@ -16,7 +15,7 @@ from titan_hcl.logic.backup_memo_v3 import (
     read_url,
 )
 from titan_hcl.logic.backup_crypto import BackupLock
-from titan_hcl.logic.backup_restore import FirstCopies, apply_event_components
+from titan_hcl.logic.backup_restore import FirstCopies, _sha256_file, apply_event_components
 from titan_hcl.logic.backup_zk_commit import compute_event_merkle_root
 
 
@@ -37,6 +36,7 @@ HALT_EVENT_MERKLE_MISMATCH = "event_merkle_mismatch"
 HALT_MODE_B_UNSUPPORTED = "mode_b_sovereign_decrypt_unsupported"
 HALT_MODE_B_DECRYPT_FAILED = "mode_b_decrypt_failed"
 HALT_APPLY_FAILED = "apply_failed"
+HALT_UNREACHABLE = "arweave_fetch_failed"
 
 _TIER_COMPONENT = {"PT": "personality", "TC": "timechain", "SL": "soul"}
 
@@ -53,10 +53,26 @@ class ResurrectionResult:
     components_applied: int = 0
     halt_reason: Optional[str] = None
     errors: list = field(default_factory=list)
-    skipped_files: list = field(default_factory=list)  # best-effort: unreplayable diffs kept at last-good
+    skipped_files: list = field(default_factory=list)  # event:component/file, a change that does not fit; the file is as it was before
+    missing: list = field(default_factory=list)        # in words, for the owner: what is missing or older, and since when
     chain_head_sig: Optional[str] = None
     genesis_event_id: Optional[str] = None
     target_dir: Optional[str] = None
+
+
+_IN_WORDS = {"personality": "his memories and settings", "timechain": "his chain", "soul": "his diary and learned rules"}
+
+
+class _Damaged(Exception):
+    """Proven to be not what he saved."""
+
+    def __init__(self, reason: str, text: str):
+        super().__init__(text)
+        self.reason = reason
+
+
+class _Unreachable(Exception):
+    """Nobody could look; it says nothing about what is there."""
 
 
 def _print(msg: str) -> None:
@@ -200,170 +216,125 @@ async def resurrect_from_chain(
             "no baseline (typ=B) event in the v=3 chain — cannot anchor the "
             "restore (every chain must carry at least the genesis baseline)")
         return out
-    start_baseline = baselines[-1]               # last baseline in chain order
-    start_idx = ordered.index(start_baseline)
-    apply_list = ordered[start_idx:]             # baseline → latest, in chain order
-    log(f"Anchoring at latest chain baseline {start_baseline['event_id'][:8]} "
-        f"(applying {len(apply_list)} of {len(ordered)} on-chain events).")
-
-    os.makedirs(scratch_dir, exist_ok=True)
-
-    net_skipped: dict = {}
-    first = FirstCopies(scratch_dir)
-
-    # ── 4-6. fetch + verify + apply baseline → latest in chronological order ──
-    for idx, ev in enumerate(apply_list):
-        evt_short = ev["event_id"][:8]
-        comps = ev["components"]
-        if "personality" not in comps or "timechain" not in comps:
-            out.status = "halted"
-            out.halt_reason = HALT_BROKEN_CHAIN
-            out.errors.append(
-                f"event {evt_short} missing required component(s): "
-                f"have {sorted(comps)}")
-            return out
-
-        component_paths: dict = {}
-        component_sha: dict = {}
-        fetch_tmp = os.path.join(scratch_dir, ".fetch_tmp")
-        os.makedirs(fetch_tmp, exist_ok=True)
-        try:
-            for comp_name, meta in comps.items():
-                comp_file = os.path.join(fetch_tmp, f"{evt_short}_{comp_name}.tar")
-                # ── fetch to DISK (constant memory if the streaming seam is wired) ──
-                if arweave_fetch_to_file is not None:
-                    try:
-                        ok = await arweave_fetch_to_file(meta["tx_id"], comp_file)
-                    except Exception as e:
-                        out.status = "halted"
-                        out.halt_reason = "arweave_fetch_failed"
-                        out.errors.append(f"event {evt_short} {comp_name}: {e}")
-                        return out
-                    if not ok:
-                        out.status = "halted"
-                        out.halt_reason = "arweave_fetch_failed"
-                        out.errors.append(
-                            f"event {evt_short} {comp_name}: Arweave tx "
-                            f"{str(meta['tx_id'])[:16]}… returned no data (all gateways non-200)")
-                        return out
-                else:
-                    # bytes seam (tests / no streaming fetcher) — persist to disk and
-                    # drop the in-memory copy immediately (one component, not the event).
-                    try:
-                        data = await arweave_fetch(meta["tx_id"])
-                    except Exception as e:
-                        out.status = "halted"
-                        out.halt_reason = "arweave_fetch_failed"
-                        out.errors.append(f"event {evt_short} {comp_name}: {e}")
-                        return out
-                    if not data:
-                        out.status = "halted"
-                        out.halt_reason = "arweave_fetch_failed"
-                        out.errors.append(
-                            f"event {evt_short} {comp_name}: Arweave tx "
-                            f"{str(meta['tx_id'])[:16]}… returned no data (all gateways non-200)")
-                        return out
-                    with open(comp_file, "wb") as _fh:
-                        _fh.write(data)
-                    del data
-                # ── Encrypted (Mode B): open it, file to file. An old open one (Mode A) is ready as it is.
-                if meta["mode"] == "B":
-                    if not meta.get("iv"):
-                        out.status = "halted"
-                        out.halt_reason = HALT_MODE_B_UNSUPPORTED
-                        out.errors.append(
-                            f"event {evt_short} {comp_name}: Mode-B memo has no iv — "
-                            "cannot derive the decryption key (pre-G2 memo?).")
-                        return out
-                    try:
-                        if lock is None:
-                            lock = BackupLock(keypair_bytes, titan_pubkey)
-                        locked = comp_file + ".locked"
-                        os.replace(comp_file, locked)
-                        await asyncio.to_thread(lock.open_file, locked, comp_file, comp_name, meta["arc"], meta["iv"])
-                        os.unlink(locked)
-                    except Exception as e:
-                        out.status = "halted"
-                        out.halt_reason = HALT_MODE_B_DECRYPT_FAILED
-                        out.errors.append(
-                            f"event {evt_short} {comp_name}: cannot be opened "
-                            f"({type(e).__name__} {e}): another key, or the file was changed.")
-                        return out
-                # ── sha256 over the on-disk tarball (streaming, constant memory) ──
-                _h = hashlib.sha256()
-                with open(comp_file, "rb") as _fh:
-                    for _chunk in iter(lambda: _fh.read(1 << 20), b""):
-                        _h.update(_chunk)
-                sha = _h.hexdigest()
-                if sha[:32] != meta["arc"]:
-                    out.status = "halted"
-                    out.halt_reason = HALT_ARC_MISMATCH
-                    out.errors.append(
-                        f"event {evt_short} {comp_name}: sha256[:32]={sha[:32]} "
-                        f"≠ memo arc={meta['arc']} (tamper / wrong tarball)")
-                    return out
-                component_paths[comp_name] = comp_file
-                component_sha[comp_name] = sha
-
-            # Event-level Merkle integrity: recompose root from component sha256s.
-            recomposed = compute_event_merkle_root(
-                personality_merkle_root=component_sha["personality"],
-                timechain_merkle_root=component_sha["timechain"],
-                soul_merkle_root=component_sha.get("soul"),
-            )
-            if recomposed[:32] != ev["mrkl"]:
-                out.status = "halted"
-                out.halt_reason = HALT_EVENT_MERKLE_MISMATCH
-                out.errors.append(
-                    f"event {evt_short}: recomposed event_merkle_root[:32]="
-                    f"{recomposed[:32]} ≠ memo mrkl={ev['mrkl']}")
-                return out
-
+    async def bring(meta: dict, name: str, dest: str) -> str:
+        """One component from Arweave onto the disk, opened, and proven to be what his signed note names. Returns its
+        fingerprint.
+        """
+        for once_more in (True, False):         # wrong bytes can be the server's fault: they are asked for a second time
             try:
-                _ares = apply_event_components(
-                    component_paths, scratch_dir, arc_to_target, first,
-                    verify_patch_hash=False, best_effort=best_effort)
-                # A later FULL-SHIP overwrites an earlier skip → net it out.
-                for a in (_ares.get("applied") or []):
-                    net_skipped.pop(a, None)
-                _sk = _ares.get("skipped") or []
-                for s in _sk:
-                    net_skipped[s] = evt_short
-                if _sk:
-                    log(f"  ⚠ best-effort: skipped {len(_sk)} unreplayable file(s) "
-                        f"in event {evt_short} (kept last-good; may be overwritten "
-                        f"by a later full-ship)")
+                if arweave_fetch_to_file is not None:       # in pieces: a component has hundreds of MB
+                    got = await arweave_fetch_to_file(meta["tx_id"], dest)
+                else:
+                    data = await arweave_fetch(meta["tx_id"])
+                    got = bool(data)
+                    with open(dest, "wb") as fh:
+                        fh.write(data or b"")
+                    del data
             except Exception as e:
-                out.status = "halted"
-                out.halt_reason = HALT_APPLY_FAILED
-                out.errors.append(f"event {evt_short} apply failed: {e}")
-                return out
-        finally:
-            import shutil
-            shutil.rmtree(fetch_tmp, ignore_errors=True)
+                raise _Unreachable(f"{type(e).__name__} {e}") from e
+            if not got:
+                raise _Unreachable(f"Arweave tx {str(meta['tx_id'])[:16]}… returned no data (all gateways non-200)")
+            try:
+                if meta["mode"] == "B":
+                    await _open(meta, name, dest)
+                sha = _sha256_file(dest)
+                if sha[:32] != meta["arc"]:
+                    raise _Damaged(HALT_ARC_MISMATCH, f"sha256[:32]={sha[:32]} ≠ memo arc={meta['arc']} (tamper / wrong tarball)")
+                return sha
+            except _Damaged as e:
+                if not once_more or e.reason == HALT_MODE_B_UNSUPPORTED:
+                    raise
+        raise AssertionError("not reached")
 
-        out.events_applied += 1
-        out.components_applied += len(component_paths)
-        log(f"[{idx + 1}/{len(apply_list)}] event {evt_short} ({ev.get('type')}) "
-            f"applied ({', '.join(sorted(component_paths))})")
+    async def _open(meta: dict, name: str, path: str) -> None:
+        nonlocal lock
+        if not meta.get("iv"):
+            raise _Damaged(HALT_MODE_B_UNSUPPORTED, "Mode-B memo has no iv — cannot derive the decryption key.")
+        try:
+            if lock is None:
+                lock = BackupLock(keypair_bytes, titan_pubkey)
+            locked = path + ".locked"
+            os.replace(path, locked)
+            await asyncio.to_thread(lock.open_file, locked, path, name, meta["arc"], meta["iv"])
+            os.unlink(locked)
+        except Exception as e:
+            raise _Damaged(HALT_MODE_B_DECRYPT_FAILED, f"cannot be opened ({type(e).__name__} {e}): another key, or the file was changed.") from e
 
-    # NET skips: only files never overwritten by a later full-ship remain.
-    out.skipped_files = sorted(f"{ev}:{path}" for path, ev in net_skipped.items())
+    # ── 4-6. fetch + prove + apply, baseline → latest ─────────────────────────
+    # What is damaged is left out and named; it never stops the rest, and nothing unproven is used. When the newest full backup itself is damaged, the walk
+    # begins at the one before. What cannot be REACHED stops the recovery: it is there, and going on would bring back an older day than there is.
+    starts = [ordered.index(b) for b in reversed(baselines)]
+    for n, start in enumerate(starts):
+        first, trouble, of_day, lost = FirstCopies(scratch_dir), {}, {}, {}
+        out.events_applied = out.components_applied = 0
+        if n:
+            shutil.rmtree(scratch_dir, ignore_errors=True)
+        os.makedirs(scratch_dir, exist_ok=True)
+        log(f"Anchoring at chain baseline {ordered[start]['event_id'][:8]} (applying {len(ordered) - start} of {len(ordered)} on-chain events).")
+        for idx, ev in enumerate(ordered[start:]):
+            evt_short, day = ev["event_id"][:8], time.strftime("%Y-%m-%d", time.gmtime(ev["ts"]))
+            bad: dict = {name: (HALT_BROKEN_CHAIN, "no note on the chain names it") for name in ("personality", "timechain") if name not in ev["components"]}
+            fetch_tmp = os.path.join(scratch_dir, ".fetch_tmp")
+            os.makedirs(fetch_tmp, exist_ok=True)
+            try:
+                here, shas = {}, {}
+                for name, meta in ev["components"].items():
+                    dest = os.path.join(fetch_tmp, f"{evt_short}_{name}.tar")
+                    try:
+                        shas[name] = await bring(meta, name, dest)
+                        here[name] = dest
+                    except _Unreachable as e:
+                        if not best_effort:
+                            out.status, out.halt_reason = "halted", HALT_UNREACHABLE
+                            out.errors.append(f"event {evt_short} {name}: {e}. It stands on Arweave; try again. --best-effort goes on without it.")
+                            return out
+                        bad[name] = (HALT_UNREACHABLE, str(e))
+                    except _Damaged as e:
+                        bad[name] = (e.reason, str(e))
+                if not bad:
+                    whole = compute_event_merkle_root(personality_merkle_root=shas["personality"], timechain_merkle_root=shas["timechain"], soul_merkle_root=shas.get("soul"))
+                    if whole[:32] != ev["mrkl"]:
+                        here, bad = {}, dict.fromkeys(ev["components"], (HALT_EVENT_MERKLE_MISMATCH, f"recomposed event_merkle_root[:32]={whole[:32]} ≠ memo mrkl={ev['mrkl']}"))
+                for name, (reason, why) in bad.items():
+                    trouble[name] = (day, reason)
+                    out.errors.append(f"event {evt_short} {name}: {why}")
+                    log(f"⚠ event {evt_short} {name} is left out: {why}")
+                if idx == 0 and bad and n + 1 < len(starts):
+                    break                                       # this full backup is damaged, and there is an older one to begin with
+                if idx == 0 and not here:
+                    out.status, out.halt_reason = "halted", next(iter(bad.values()))[0]
+                    return out
+                for name, path in here.items():
+                    try:
+                        got = apply_event_components({name: path}, scratch_dir, arc_to_target, first, verify_patch_hash=False, best_effort=True, prove_unchanged=name in trouble)
+                    except Exception as e:                      # proven, yet it cannot even be unpacked
+                        trouble[name] = (day, HALT_APPLY_FAILED)
+                        out.errors.append(f"event {evt_short} {name}: {HALT_APPLY_FAILED}: {type(e).__name__} {e}")
+                        continue
+                    for f in got["applied"]:
+                        of_day[f] = day
+                        lost.pop(f, None)
+                    for f in got["skipped"]:
+                        lost[f] = (day, evt_short)
+                    out.errors += [f"event {evt_short}: {e}" for e in got["errors"]]
+                    if not got["skipped"]:
+                        trouble.pop(name, None)                 # everything in it fits again: what was left out before is made good
+                    out.components_applied += 1
+            finally:
+                shutil.rmtree(fetch_tmp, ignore_errors=True)
+            out.events_applied += 1
+            log(f"[{idx + 1}/{len(ordered) - start}] event {evt_short} ({ev.get('type')}) applied ({', '.join(sorted(here))})")
+        else:
+            break
 
-    if unread and not out.skipped_files:
-        out.status = "resurrected_partial"
-        log(f"✓ Resurrection PARTIAL — {len(unread)} note(s) on the chain could not be read; a newer day may be missing → {scratch_dir}")
-    elif out.skipped_files:
-        out.status = "resurrected_partial"
-        log(f"✓ Resurrection PARTIAL — {out.events_applied} events, "
-            f"{out.components_applied} components; {len(out.skipped_files)} file(s) "
-            f"genuinely unrecoverable (kept at last-good, never overwritten) → "
-            f"{scratch_dir}")
-    else:
-        out.status = "resurrected"
-        log(f"✓ Resurrection complete — {out.events_applied} events, "
-            f"{out.components_applied} components → {scratch_dir} "
-            f"(every skipped diff was overwritten by a later full-ship)")
+    out.skipped_files = sorted(f"{evt}:{f}" for f, (_, evt) in lost.items())
+    out.missing = [f"{_IN_WORDS.get(name, name)}: the backup of {day} could not be used ({reason})" for name, (day, reason) in sorted(trouble.items())]
+    out.missing += [f"{f}: as it was on {of_day[f]}; the change of {day} does not fit" if f in of_day else f"{f}: not there; only a change of {day} was saved, and it does not fit"
+                    for f, (day, _) in sorted(lost.items())]
+    out.missing += [f"a backup may be newer: {u}" for u in unread]
+    out.status = "resurrected_partial" if out.missing else "resurrected"
+    log(f"{'✓ Resurrection complete' if not out.missing else '⚠ Resurrection PARTIAL'} — {out.events_applied} events, {out.components_applied} components"
+        f"{f'; {len(out.missing)} thing(s) missing or older' if out.missing else ''} → {scratch_dir}")
     return out
 
 
@@ -450,11 +421,15 @@ def restore_body_from_chain(
         line, key = await line_of(titan_pubkey, reader), key_bytes
         got = await _from(line.newest, key, None)
         for chapter in reversed(line.chapters[:-1]):
-            if got.halt_reason != HALT_NO_CHAIN:
+            if got.status != "halted" or got.halt_reason in (HALT_NOTES_UNREAD, HALT_UNREACHABLE):
                 break
-            _print(f"No backup from {chapter.document['new_address'][:8]}… yet; the newest one from before the change of his key is used.")
+            _print(f"No {'backup' if got.halt_reason == HALT_NO_CHAIN else 'usable backup'} from {chapter.document['new_address'][:8]}… yet; the newest one from before the change of his key is used.")
+            newer = [] if got.halt_reason == HALT_NO_CHAIN else [f"the backups since the change of his key on {chapter.document['date']} cannot be used ({got.halt_reason})"]
             key = open_old_key(key, chapter.document)
             got = await _from(chapter.address, key, chapter.document["history_until"])
+            if newer:
+                got.missing = newer + got.missing
+                got.status = "resurrected_partial" if got.status == "resurrected" else got.status
         return line, got, await his_part_on_the_chain(line.newest, reader), await _birth(line)
 
     async def _birth(line):
@@ -481,6 +456,15 @@ def restore_body_from_chain(
             _print(f"What he was born with, from the chain: {', '.join(write_back(birth, os.path.join(install_root, 'data'), key_bytes))}")
         else:
             _print("The text of his birth DNA and constitution stands nowhere on the chain: his birth note names no place, and no certificate carries it.")
+        if result.missing:
+            report = os.path.join(install_root, "data", "recovery_report.txt")
+            with open(report, "w", encoding="utf-8") as fh:
+                fh.write("\n".join([f"Recovered on {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}. Everything that is proven whole is back. Missing or older:", *result.missing, ""]))
+            _print(f"Not everything could be brought back. What is missing or older ({len(result.missing)}), also in {report}:")
+            for one in result.missing[:12]:
+                _print(f"  · {one}")
+            if len(result.missing) > 12:
+                _print(f"  … and {len(result.missing) - 12} more")
         bring_record_up_to_date(os.path.join(install_root, "data"), line, titan_id=titan_id, network=network, key_part=key_part)
         # tidy the now-empty scratch container
         try:

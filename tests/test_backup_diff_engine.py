@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from titan_hcl.logic.backup_diff_engine import DiffEngine
+from titan_hcl.logic.backup_restore import FirstCopies
 from titan_hcl.logic.backup_event_tarball import FileDiffSpec
 from titan_hcl.logic.backup_sqlite_snapshot import (
     imw_owned_realpaths,
@@ -308,7 +309,7 @@ def test_build_restore_byte_identical(tmp_path):
         target.mkdir()
         res = await eng.apply(
             {"personality": Path(out).read_bytes()}, str(target),
-            lambda component, arc: str(target / arc), verify_patch_hash=True)
+            lambda component, arc: str(target / arc), FirstCopies(str(target)), verify_patch_hash=True)
         return snap_bytes, (target / "mem.db").read_bytes(), res, snap, owned
 
     snap_bytes, restored_bytes, res, snap, owned = asyncio.run(_roundtrip())

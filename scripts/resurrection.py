@@ -227,7 +227,7 @@ def _build_memo_fetch(verify_zk: bool):
 def phase_2_3_restore(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
                        install_root: str, manifest_path: str | None,
                        network: str, verify_zk: bool, force: bool,
-                       rpc_url: str | None = None):
+                       rpc_url: str | None = None, best_effort: bool = False):
     """Re-body `data/` — the SOVEREIGN on-chain v=3 chain by DEFAULT (no manifest / no local files / Shard-1-only),
     or the LEGACY `--manifest` path ONLY when a manifest is explicitly supplied (non-sovereign fallback).
     """
@@ -260,8 +260,8 @@ def phase_2_3_restore(key_bytes: bytes, titan_pubkey: str, titan_id: str, *,
     from backup_restore_sovereign import restore_body_from_chain
     result = restore_body_from_chain(
         key_bytes=key_bytes, titan_pubkey=titan_pubkey, titan_id=titan_id,
-        install_root=install_root, rpc_url=rpc_url, network=network, commit=True)
-    if result.status != "resurrected":
+        install_root=install_root, rpc_url=rpc_url, network=network, commit=True, best_effort=best_effort)
+    if result.status not in ("resurrected", "resurrected_partial"):
         print(f"\n  *** SOVEREIGN RESTORE HALTED: {result.halt_reason} ***")
         for err in result.errors[-5:]:
             print(f"      {err}")
@@ -445,6 +445,8 @@ def main():
                         help="Boot the resurrected Titan in observation mode "
                              "(no on-chain writes / backups / X) — for the "
                              "netjail-isolated live restore test.")
+    parser.add_argument("--best-effort", action="store_true",
+                        help="Go on when something cannot be reached now (a note on Solana, a file on Arweave). He may then come back older than he could; what is damaged is left out and named without this.")
     parser.add_argument("--force", action="store_true",
                         help="Permit in-place restore over a populated data/ tree.")
 
@@ -461,7 +463,7 @@ def main():
     phase_2_3_restore(key_bytes, titan_pubkey, titan_id,
                       install_root=install_root, manifest_path=args.manifest,
                       network=args.network, verify_zk=args.verify_zk,
-                      force=args.force, rpc_url=args.rpc_url)
+                      force=args.force, rpc_url=args.rpc_url, best_effort=args.best_effort)
     phase_4_first_breath(key_bytes, titan_pubkey, titan_id,
                          install_root=install_root, verify_only=args.verify_only, a_part=args.a_part)
 

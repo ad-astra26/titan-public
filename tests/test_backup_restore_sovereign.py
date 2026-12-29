@@ -377,9 +377,8 @@ async def _ship(solana, arweave, manifest, *, src, p_files, t_files,
 async def test_sovereign_best_effort_skips_divergent_increment_then_recovers(tmp_path):
     """A divergent increment (its xdelta3 was diffed against a baseline that was NEVER the one on-chain) fails the
     STRICT baseline-merkle check on apply (xdelta3.apply_diff is strict regardless of the arc-verified-advisory
-    mode) → SKIPPED in best_effort. A later FULL-SHIP of the same file overwrites it → the net skip count goes to
-    0 → status 'resurrected' and the bytes equal the full-ship. Strict mode (best_effort=False) HALTS on the
-    divergent event instead — proving best-effort is what buys the recovery.
+    mode) → left out. A later FULL-SHIP of the same file overwrites it → status 'resurrected' and the bytes equal
+    the full-ship.
     """
     url_key = derive_backup_url_key(SEED)
     arweave = ModeAArweave()
@@ -435,18 +434,11 @@ async def test_sovereign_best_effort_skips_divergent_increment_then_recovers(tmp
         sig_lister=sig_lister, memo_fetcher=solana.fetch,
         arweave_fetch=arweave.download, verbose=False)
 
-    # strict → halts on the divergent increment (no silent garbage)
-    strict = await sov.resurrect_from_chain(
-        **common, arc_to_target=lambda c, a: str(tmp_path / "strict" / c / a),
-        scratch_dir=str(tmp_path / "strict"))
-    assert strict.status == "halted", (strict.halt_reason, strict.errors)
-    assert strict.halt_reason == sov.HALT_APPLY_FAILED
-
-    # best-effort → skips e2's state.json, e3 full-ship recovers it → net 0
+    # e2's state.json is left out, e3 brings it whole → nothing is missing
     target = tmp_path / "resurrected"
     result = await sov.resurrect_from_chain(
         **common, arc_to_target=lambda c, a: str(target / c / a),
-        scratch_dir=str(target), best_effort=True)
+        scratch_dir=str(target))
     assert result.status == "resurrected", (result.skipped_files, result.errors)
     assert result.skipped_files == []
     assert result.events_applied == 3
@@ -498,7 +490,7 @@ async def test_sovereign_best_effort_partial_when_no_recovery(tmp_path):
         sig_lister=sig_lister, memo_fetcher=solana.fetch,
         arweave_fetch=arweave.download,
         arc_to_target=lambda c, a: str(target / c / a),
-        scratch_dir=str(target), best_effort=True, verbose=False)
+        scratch_dir=str(target), verbose=False)
 
     assert result.status == "resurrected_partial", (result.status, result.errors)
     assert any("personality/state.json" in s for s in result.skipped_files), \

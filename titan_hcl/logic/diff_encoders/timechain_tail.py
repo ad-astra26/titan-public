@@ -136,6 +136,8 @@ def apply_diff(baseline_path: Optional[str], diff_dict: dict,
                 "got missing or None"
             )
         prev_offset = diff_dict["prev_offset_bytes"]
+        if os.path.getsize(baseline_path) < prev_offset:
+            raise ValueError(f"the end of {baseline_path} is missing: it has {os.path.getsize(baseline_path)} bytes, and this tail begins at {prev_offset}")
         with open(baseline_path, "rb") as src, open(output_path, "wb") as dst:
             # Copy baseline up to prev_offset
             remaining = prev_offset

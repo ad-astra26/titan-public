@@ -81,11 +81,7 @@ def main(argv: Optional[list] = None) -> int:
                         "(no on-chain writes / backups / X on first boot) — the live "
                         "restore-test isolation guard. Implies --commit.")
     p.add_argument("--best-effort", action="store_true",
-                   help="Recover the MAXIMUM restorable state from a partially-broken "
-                        "chain: an unreplayable per-file diff (e.g. a divergent baseline) "
-                        "is logged + SKIPPED (file keeps its last-good bytes) instead of "
-                        "halting. Status becomes 'resurrected_partial' with the skipped "
-                        "list. Use when a clean strict restore halts on chain damage.")
+                   help="Go on when something cannot be reached now (a note on Solana, a file on Arweave). He may then come back older than he could; what is damaged is left out and named without this.")
     args = p.parse_args(argv)
     if args.verify_only:
         args.commit = True  # a verify-only test must produce a bootable, comparable box
@@ -143,13 +139,10 @@ def main(argv: Optional[list] = None) -> int:
         return 1
 
     if result.status == "resurrected_partial":
-        _print(f"PARTIAL recovery: {result.events_applied} events applied; "
-               f"{len(result.skipped_files)} file(s) kept at last-good (unreplayable "
-               f"diffs — chain damage). This is the MAXIMUM restorable state.")
-        for s in result.skipped_files[:12]:
-            _print(f"  ⚠ kept-last-good: {s}")
-        if len(result.skipped_files) > 12:
-            _print(f"  … +{len(result.skipped_files) - 12} more")
+        _print(f"PARTIAL recovery: {result.events_applied} events applied; {len(result.missing)} thing(s) missing or older.")
+        if not args.commit:                 # with --commit they are listed, and written into data/, where he comes back
+            for one in result.missing:
+                _print(f"  · {one}")
     _print(f"Resurrected {result.events_applied} events into {scratch_dir}")
     if not args.commit:
         _print("Re-run with --commit to swap the reconstruction into data/.")

@@ -90,6 +90,7 @@ def run_resurrect_phase(install_root: Path, *, venv_python: Path,
     if verify_only:
         cmd.append("--verify-only")
     if best_effort:
+        # Goes on when something cannot be reached now; damage alone never stops it.
         cmd.append("--best-effort")
     if rpc_url:
         cmd += ["--rpc-url", rpc_url]
