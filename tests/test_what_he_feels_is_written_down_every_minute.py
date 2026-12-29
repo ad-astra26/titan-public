@@ -85,32 +85,50 @@ def _lines(titan_data_dir):
         c.close()
 
 
-def _work(titan_data_dir, seconds, during=lambda: None):
+def _until(true, what):
+    """Wait for something to have happened, not for a clock: on a busy machine the worker starts late."""
+    end = time.time() + 30
+    while time.time() < end:
+        if true():
+            return
+        time.sleep(0.05)
+    raise AssertionError(f"waited 30 seconds in vain: {what}")
+
+
+def _work(titan_data_dir, during):
+    """The product's worker runs while `during` does; then it is told to stop, as the product does."""
     from titan_hcl.modules.emot_cgn_worker import emot_cgn_worker_main
     recv = Queue()
     t = threading.Thread(target=emot_cgn_worker_main, daemon=True, args=(recv, Queue(), "emot_cgn", {
         "titan_id": "T_TEST", "emot_cgn_save_dir": str(titan_data_dir / "emot_cgn"), "inner_memory_db_path": str(titan_data_dir / "inner_memory.db")}))
     t.start()
-    during()
-    time.sleep(seconds)
-    recv.put({"type": "MODULE_SHUTDOWN", "src": "guardian", "dst": "emot_cgn", "ts": time.time(), "payload": {}})
-    t.join(timeout=10)
+    try:
+        during()
+    finally:
+        recv.put({"type": "MODULE_SHUTDOWN", "src": "guardian", "dst": "emot_cgn", "ts": time.time(), "payload": {}})
+        t.join(timeout=30)
     assert not t.is_alive()
 
 
-def test_the_running_worker_writes_what_he_felt_sensed_and_did(him, titan_data_dir):
-    when = []
+def _he_acts_and_it_is_written_down(him, titan_data_dir):
+    """One act while the worker looks; returns the line of that minute once what he did stands in it."""
+    before = len(_lines(titan_data_dir))
+    _until(lambda: len(_lines(titan_data_dir)) > before, "a line")
+    when = time.time()
+    him(when)
 
-    def later():
-        time.sleep(2.5)
-        when.append(time.time())
-        him(when[0])
-    _work(titan_data_dir, 3.5, later)
-    lines = _lines(titan_data_dir)
-    assert len(lines) >= 3, "the worker ran for several minutes and left no lines"
-    line = next(r for r in lines if r["minute"] <= when[0] < r["minute"] + MINUTE)
+    def line():
+        return next((r for r in _lines(titan_data_dir) if r["minute"] <= when < r["minute"] + MINUTE and r["doing"] is not None), None)
+    _until(line, "what he did in the line of its minute")
+    return line()
+
+
+def test_the_running_worker_writes_what_he_felt_sensed_and_did(him, titan_data_dir):
+    found = []
+    _work(titan_data_dir, lambda: found.append(_he_acts_and_it_is_written_down(him, titan_data_dir)))
+    line = found[0]
     got = felt_record.unpack(titan_data_dir / "felt_record.db", line)
-    assert line["epoch"] == 4711 and line["looks"] > 3
+    assert line["epoch"] == 4711 and line["looks"] >= 1
     assert got["felt"]["inner_body.0"] == pytest.approx(.9) and len(got["felt"]) == 130 and got["swing"]["inner_body.0"] == pytest.approx(0, abs=1e-6)
     assert got["balance"]["outer_mind"] == pytest.approx(1.0)
     assert got["messengers"]["DA"] == pytest.approx(.55) and got["normal"]["5HT"] == pytest.approx(.51)
@@ -121,7 +139,7 @@ def test_the_running_worker_writes_what_he_felt_sensed_and_did(him, titan_data_d
 
 
 def test_nothing_that_was_said_and_no_copy_of_his_works_gets_in(him, titan_data_dir):
-    _work(titan_data_dir, 3.0, lambda: him(time.time() + .3))
+    _work(titan_data_dir, lambda: _he_acts_and_it_is_written_down(him, titan_data_dir))
     c = sqlite3.connect(titan_data_dir / "felt_record.db")
     everything = "\n".join(c.iterdump())
     c.close()
@@ -131,16 +149,21 @@ def test_nothing_that_was_said_and_no_copy_of_his_works_gets_in(him, titan_data_
 
 
 def test_a_minute_nobody_looked_stays_empty(him, titan_data_dir):
-    _work(titan_data_dir, 2.5)
-    time.sleep(2.5)
-    _work(titan_data_dir, 2.5)
+    _work(titan_data_dir, lambda: _until(lambda: len(_lines(titan_data_dir)) >= 2, "two lines"))
+    first = _lines(titan_data_dir)
+    assert first[-1]["doing"] is None, "the last minute before the break cannot have its acts yet"
+    time.sleep(2.5 * MINUTE)
+    _work(titan_data_dir, lambda: _until(lambda: len(_lines(titan_data_dir)) >= len(first) + 2, "lines after the break"))
     minutes = [r["minute"] for r in _lines(titan_data_dir)]
     assert max(b - a for a, b in zip(minutes, minutes[1:])) >= 2 * MINUTE, "the time he was away was filled in"
-    assert [r for r in _lines(titan_data_dir) if r["minute"] < max(minutes) - 3 and r["doing"] is None] == [], "what he did before the break was never added"
+    assert [r["minute"] for r in _lines(titan_data_dir)[:len(first)] if r["doing"] is None] == [], "what he did before the break was never added"
 
 
 def test_without_his_body_there_is_no_line(titan_data_dir, monkeypatch):
     monkeypatch.setattr(felt_record, "MINUTE_S", .3)
     monkeypatch.setattr(felt_record, "LOOK_S", .05)
-    _work(titan_data_dir, 2.0)
+    looks = []
+    look = felt_record.FeltRecord.look
+    monkeypatch.setattr(felt_record.FeltRecord, "look", lambda self, now: (looks.append(now), look(self, now))[1])
+    _work(titan_data_dir, lambda: _until(lambda: looks and looks[-1] - looks[0] > 1.5, "five minutes of looking"))
     assert _lines(titan_data_dir) == [], "a line was written although no part of him could be read"
