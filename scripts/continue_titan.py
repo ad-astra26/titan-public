@@ -20,6 +20,7 @@ from typing import Callable, Optional
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from titan_hcl.chain import continuation as C  # noqa: E402
+from titan_hcl.utils.part_on_a_terminal import ask_and_wipe, wipe_the_screen  # noqa: E402
 
 RPC = {"mainnet": "https://api.mainnet-beta.solana.com", "devnet": "https://api.devnet.solana.com"}
 FIRST_BLOCK = {"mainnet": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d", "devnet": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"}
@@ -185,8 +186,8 @@ class Change:
     same steps as the maker does.
     """
 
-    def __init__(self, data: str, titan_id: str, net, *, ask: Callable[[str], str], show: Callable[[str], None], say: Callable[[str], None] = print):
-        self.data, self.titan_id, self.net, self.ask, self.show, self.say = Path(data), titan_id, net, ask, show, say
+    def __init__(self, data: str, titan_id: str, net, *, ask: Callable[[str], str], show: Callable[[str], None], say: Callable[[str], None] = print, hide: Callable[[], None] = lambda: None):
+        self.data, self.titan_id, self.net, self.ask, self.show, self.say, self.hide = Path(data), titan_id, net, ask, show, say, hide
         self.folder = self.data / "continuation"
         self.key_file, self.state_file = self.folder / "new_key.json", self.folder / "state.json"
         self.now = self.data / "titan_identity_keypair.json"
@@ -234,6 +235,8 @@ class Change:
                 raise Stop("the parts do not give the key again")
             self.show(parts[0].hex())
             typed = typed_part(parts[0].hex(), self.ask, self.say)
+            self.hide()
+            self.say("Your part is off the screen now. Nobody ever needs it from you in a chat, a mail or a picture.")
             _write(self.key_file, json.dumps({"key": list(bytes(key)), "own_part": parts[1].hex(), "chain_part": parts[2].hex()}).encode())
             self._remember(number=len(line.chapters), reason=reason, old=str(old.pubkey()), new=str(key.pubkey()), maker=line.maker, follows=line.chapters[-2].ended_by if len(line.chapters) > 1 else line.birth["tx"], name=line.birth["name"])
         else:
@@ -462,7 +465,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         net = Net(a.network, a.rpc_url or his_own_server(a.network))
         if not await net.is_the_right_network():
             raise Stop(f"the RPC address does not lead to {a.network}")
-        him = Change(a.data, a.titan_id, net, ask=input, show=_show_on_a_terminal)
+        him = Change(a.data, a.titan_id, net, ask=ask_and_wipe, show=_show_on_a_terminal, hide=wipe_the_screen)
         if a.step == "prepare":
             await him.prepare(a.reason)
         elif a.step == "certify":
