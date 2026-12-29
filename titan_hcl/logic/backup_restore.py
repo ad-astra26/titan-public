@@ -8,6 +8,7 @@ import os
 import shutil
 import tempfile
 import time
+import weakref
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Optional
 
@@ -285,10 +286,41 @@ async def verify_event_zk_commit(
 # ── per-event apply ──────────────────────────────────────────────────────
 
 
+class FirstCopies:
+    """Each file as the first backup that holds it whole brought it. A copy costs disk only once the file has
+    changed; all are gone with this object.
+    """
+
+    def __init__(self, beside: str):
+        parent = os.path.dirname(os.path.abspath(beside))
+        os.makedirs(parent, exist_ok=True)
+        self._dir = tempfile.mkdtemp(prefix=".first_copies_", dir=parent)
+        weakref.finalize(self, shutil.rmtree, self._dir, True)
+
+    def keep(self, component: str, arc_name: str, path: str) -> None:
+        first = os.path.join(self._dir, component, arc_name)
+        if not os.path.exists(first):
+            os.makedirs(os.path.dirname(first), exist_ok=True)
+            try:
+                os.link(path, first)
+            except OSError:         # a file system without links
+                shutil.copyfile(path, first)
+
+    def meant_by(self, root: Optional[str], component: str, arc_name: str, now: str) -> str:
+        """The copy with this fingerprint: the present state `now`, or the first one. Neither: `now`, and whoever applies
+        the difference refuses it.
+        """
+        first = os.path.join(self._dir, component, arc_name)
+        if not root or not os.path.exists(first) or not os.path.exists(now) or os.path.samefile(first, now):
+            return now
+        return first if _sha256_file(now) != root and _sha256_file(first) == root else now
+
+
 def apply_event_components(
     components: dict[str, "str | bytes"],
     target_dir: str,
     arc_to_target: Callable[[str, str], str],
+    first: FirstCopies,
     arweave_fetch_skipped_sync: Optional[Callable[[str], bytes]] = None,
     verify_patch_hash: bool = True,
     best_effort: bool = False,
@@ -305,9 +337,13 @@ def apply_event_components(
                 target_path = arc_to_target(component, arc_name)
 
                 if diff_mode == "skipped":
-                    # skip-if-unchanged pointer. Leave target_dir
-                    # state unchanged — the prior event in the chain
-                    # already wrote the current bytes for this arc_name.
+                    # Unchanged: since the previous event, or (the old way)
+                    # since the first copy, to which it then goes back.
+                    same = first.meant_by(file_meta.get("merkle_root"), component, arc_name, target_path)
+                    if same != target_path:
+                        shutil.copyfile(same, target_path + ".restoring")
+                        os.replace(target_path + ".restoring", target_path)
+                        result["applied"].append(f"{component}/{arc_name}")
                     continue
 
                 scratch_path = target_path + ".restoring"
@@ -320,9 +356,8 @@ def apply_event_components(
                     else:
                         diff_dict = unpacked.diff_dict_for(
                             arc_name, verify_hash=verify_patch_hash)
-                        baseline_path = (
-                            target_path if os.path.exists(target_path) else None
-                        )
+                        source = first.meant_by(diff_dict.get("baseline_merkle_root"), component, arc_name, target_path)
+                        baseline_path = source if os.path.exists(source) else None
                         diff_encoders.apply_diff(
                             baseline_path=baseline_path,
                             diff_dict=diff_dict,
@@ -330,6 +365,8 @@ def apply_event_components(
                             verify_output=verify_patch_hash,
                         )
                     os.replace(scratch_path, target_path)
+                    if diff_mode == "full":
+                        first.keep(component, arc_name, target_path)
                 except Exception as e:
                     if os.path.exists(scratch_path):
                         try:
@@ -396,6 +433,7 @@ async def restore_full(
 
     # Walk in chronological order — baseline first, then incrementals
     prev_event_merkle_root: Optional[str] = None
+    first = FirstCopies(target_dir)
 
     for idx, event in enumerate(chain):
         event_id = event["event_id"]
@@ -539,6 +577,7 @@ async def restore_full(
                         components={component: tmp},
                         target_dir=target_dir,
                         arc_to_target=arc_to_target,
+                        first=first,
                         verify_patch_hash=verify_patch_hash,
                     )
                 except ValueError as e:
@@ -669,6 +708,7 @@ async def restore_single_file(
     parent = os.path.dirname(output_path) or "."
     os.makedirs(parent, exist_ok=True)
     scratch_path = output_path + ".restoring"
+    first = FirstCopies(output_path)
 
     # Remove any stale scratch from a prior failed attempt
     if os.path.exists(scratch_path):
@@ -766,15 +806,16 @@ async def restore_single_file(
                     continue
                 diff_mode = file_meta.get("diff_mode")
                 if diff_mode == "skipped":
-                    # No payload — file unchanged since prior event. Leave
-                    # scratch_path as-is and continue to next event.
+                    same = first.meant_by(file_meta.get("merkle_root"), component, arc_name, scratch_path)
+                    if same != scratch_path:
+                        shutil.copyfile(same, scratch_path + ".staging")
+                        os.replace(scratch_path + ".staging", scratch_path)
                     out.applied_events.append(event_id)
                     continue
 
                 diff_dict = unpacked.diff_dict_for(arc_name)
-                baseline_path = (
-                    scratch_path if os.path.exists(scratch_path) else None
-                )
+                source = first.meant_by(diff_dict.get("baseline_merkle_root"), component, arc_name, scratch_path)
+                baseline_path = source if os.path.exists(source) else None
                 # Two-step scratch dance: encoder writes to staging,
                 # then we replace scratch_path. Avoids same-file truncation
                 # (same fix as restore_full's apply_event_components).
@@ -786,6 +827,8 @@ async def restore_single_file(
                         output_path=staging_path,
                     )
                     os.replace(staging_path, scratch_path)
+                    if diff_mode == "full":
+                        first.keep(component, arc_name, scratch_path)
                 except Exception as e:
                     if os.path.exists(staging_path):
                         try:

@@ -23,6 +23,7 @@ from titan_hcl.logic.backup_restore import (
     HALT_TARBALL_HASH_MISMATCH,
     HALT_ZK_DISCONNECT,
     RestoreResult,
+    FirstCopies,
     apply_event_components,
     atomic_swap_target_into_data,
     fetch_event_components,
@@ -977,10 +978,10 @@ def test_apply_event_components_best_effort_skips_unreplayable(tmp_path):
     a2t = _arc_to_target(str(target))
     # strict (default) → halts
     with pytest.raises(ValueError, match="apply_failed"):
-        apply_event_components({"timechain": str(out)}, str(target), a2t,
+        apply_event_components({"timechain": str(out)}, str(target), a2t, FirstCopies(str(target)),
                                verify_patch_hash=False)
     # best-effort → skips the unreplayable file, no raise, records it
-    res = apply_event_components({"timechain": str(out)}, str(target), a2t,
+    res = apply_event_components({"timechain": str(out)}, str(target), a2t, FirstCopies(str(target)),
                                  verify_patch_hash=False, best_effort=True)
     assert res["skipped"] == ["timechain/idx.db"]
     assert res["restored_files"] == 0

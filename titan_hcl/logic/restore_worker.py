@@ -16,7 +16,7 @@ from titan_hcl.logic.backup_memo_v3 import (
     read_url,
 )
 from titan_hcl.logic.backup_crypto import BackupLock
-from titan_hcl.logic.backup_restore import apply_event_components
+from titan_hcl.logic.backup_restore import FirstCopies, apply_event_components
 from titan_hcl.logic.backup_zk_commit import compute_event_merkle_root
 
 
@@ -209,6 +209,7 @@ async def resurrect_from_chain(
     os.makedirs(scratch_dir, exist_ok=True)
 
     net_skipped: dict = {}
+    first = FirstCopies(scratch_dir)
 
     # ── 4-6. fetch + verify + apply baseline → latest in chronological order ──
     for idx, ev in enumerate(apply_list):
@@ -320,7 +321,7 @@ async def resurrect_from_chain(
 
             try:
                 _ares = apply_event_components(
-                    component_paths, scratch_dir, arc_to_target,
+                    component_paths, scratch_dir, arc_to_target, first,
                     verify_patch_hash=False, best_effort=best_effort)
                 # A later FULL-SHIP overwrites an earlier skip → net it out.
                 for a in (_ares.get("applied") or []):
