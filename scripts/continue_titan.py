@@ -372,7 +372,7 @@ class Change:
                 os.replace(before / (name + ".part"), before / name)
         manifests = [f"backup_unified_manifest_{self.titan_id}.json{x}" for x in ("", ".bak", ".bak.prev")]
         bound = [self.now.name, "titan_identity.json", "soul_keypair.enc", "own_key_part.enc", "genesis_record.json", "titan_directives.sig", "runtime_keypair.json", f"sovereign_manifest_{self.titan_id}.json"]
-        for name in bound + ([] if s.get("manifest_aside") else manifests):
+        for name in bound + ([] if s.get("manifest_aside") else [*manifests, "backup_state.json"]):
             keep(name)
         salt, plain = str(self.data / "hw_salt.bin"), bytes(new)
         _write(self.data / "soul_keypair.enc", encrypt_for_machine(plain, salt))
@@ -386,6 +386,9 @@ class Change:
         if not s.get("manifest_aside"):                                             # the next backup is a full one, with the new key
             for name in manifests:
                 (self.data / name).unlink(missing_ok=True)
+            alarm = self.data / "backup_state.json"                                 # an alarm is about that list, so it goes with it
+            if alarm.exists() and json.loads(alarm.read_text()).get("halted"):
+                _write(alarm, json.dumps({**json.loads(alarm.read_text()), "halted": False, "halt_reason": "", "halt_failed_event_id": None}, indent=2).encode(), 0o644)
             self._remember(manifest_aside=True)
         _write(self.now, json.dumps(list(plain)).encode())                          # last: until here the old key starts him
         constitution = self.data.parent / "titan_constitution.md"

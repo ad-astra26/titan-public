@@ -221,3 +221,18 @@ def test_a_mistake_in_his_part_is_named_by_its_place():
     said = [t for t in said if "is right" not in t]
     assert len(said) == 3 and "row 2" in said[0] and "group 3" in said[0] and "30" in said[1] and "40" in said[1] and "accents" in said[2]
     assert not any(row in text.replace(" ", "") for row in ROWS for text in said), "what is said may be copied into a chat"
+
+
+def test_an_alarm_about_the_old_backups_does_not_stop_the_first_new_one(him):
+    """The list of his backups is laid aside with the old key. The alarm is about that list: left behind, it refused
+    every backup with the new key, and nothing took it back.
+    """
+    from titan_hcl.logic.backup import RebirthBackup
+    change, _net, _chain, _old, _maker, _seen, sign, data = him
+    alarm = {"last_soul_date": "2026-05-10", "meditation_count": 1093, "halted": True, "halt_reason": "apply_failed", "halt_failed_event_id": "560d", "mirror_state": {"head": "x"}}
+    (data / "backup_state.json").write_text(json.dumps(alarm))
+    assert RebirthBackup(network_client=None, config={}, titan_id="luna", full_config={}).halt_status()["halted"], "the test begins with the alarm he reads"
+    _all(change, sign)
+    now = RebirthBackup(network_client=None, config={}, titan_id="luna", full_config={})
+    assert now.halt_status() == {"halted": False, "halt_reason": "", "halt_failed_event_id": None, "force_baseline_pending": False} and now._meditation_count == 1093
+    assert json.loads((data / "continuation/before/backup_state.json").read_text()) == alarm, "what it said is kept"
