@@ -534,7 +534,7 @@ async def get_status(request: Request):
                 "developmental_age": int(_pi_rich.get("developmental_age", 0) or 0),
                 # heartbeat_ratio = π-epochs / total epochs observed.
                 "heartbeat_ratio": float(_pi_rich.get("heartbeat_ratio", 0.0) or 0.0),
-                "dream_cycles": 0,
+                "dream_cycles": int((coord.get("dreaming") or {}).get("cycle_count", 0) or 0),
                 "neural_train_steps": neural_train_steps,
                 # SHIPPED: neural_maturity now co-published in
                 # meta_reasoning_state.bin (additive extension; cognitive_worker
@@ -586,7 +586,7 @@ async def get_mood_detail(request: Request):
                      titan_state.mood_engine.get_mood_valence())
         )
         mood_label = label_raw if isinstance(label_raw, str) else "Unknown"
-        mood_valence = float(valence_raw) if isinstance(valence_raw, (int, float)) else 0.5
+        mood_valence = round(float(valence_raw), 4) if isinstance(valence_raw, (int, float)) else None
 
         neuromod_emotion = "unknown"
         neuromod_confidence = 0.0
@@ -609,9 +609,9 @@ async def get_mood_detail(request: Request):
 
         return _ok({
             "mood_label": mood_label,
-            "current_score": round(mood_valence, 4),
-            "prior_score": round(mood_valence, 4),
-            "mood_delta": 0.0,
+            "current_score": mood_valence,
+            "prior_score": mood_valence,
+            "mood_delta": None,
             "neuromod_emotion": neuromod_emotion,
             "neuromod_confidence": round(neuromod_confidence, 4),
             "social_gravity": {
