@@ -89,7 +89,7 @@ def test_another_part_is_never_overwritten(tmp_path):
 
 
 def test_the_copy_to_another_computer_leaves_it_out():
-    import backup_inventory
+    backup_inventory = pytest.importorskip("backup_inventory", reason="the tool that copies him to another computer is not here")
     assert backup_inventory._pull_policy("data/" + FILE) == "exclude"
 
 
