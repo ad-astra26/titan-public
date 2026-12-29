@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -149,6 +150,34 @@ def _memo(text: str, *signers):
     return Instruction(Pubkey.from_string(MEMO_PROGRAM_ID), text.encode(), [AccountMeta(s, True, False) for s in signers])
 
 
+def _plain(line: str) -> str:
+    """What was typed, without spaces and without the marks some terminals put around a paste."""
+    return "".join(re.sub(r"\x1b\[20[01]~", "", line).split()).lower()
+
+
+def typed_part(part: str, ask: Callable[[str], str], say: Callable[[str], None]) -> str:
+    """His maker types the part from the paper, in one line or row by row as it stands on the screen. A mistake is
+    named by its place, never by its text.
+    """
+    have = ""
+    while have != part:
+        row = len(have) // 40 + 1
+        line = _plain(ask(f"Row {row} of {-(-len(part) // 40)}, from your paper, then Enter: "))
+        if not line:
+            continue
+        whole = next((t for t in (have + line, line) if part.startswith(t) and len(t) > len(have) and (t == part or len(t) % 40 == 0)), "")
+        if whole:
+            have = whole
+            say(f"Row {-(-len(have) // 40)} is right.")
+        elif re.search(r"[^0-9a-f]", line):
+            say(f"In row {row} there is something other than 0-9 and a-f. Does the keyboard write accents instead of digits? Type row {row} again.")
+        else:
+            wanted = part[len(have):]
+            same = next((i for i, (x, y) in enumerate(zip(line, wanted)) if x != y), min(len(line), len(wanted)))
+            say(f"Row {(len(have) + same) // 40 + 1}: group {same % 40 // 4 + 1} is not as on the screen. You typed {len(line)} characters, row {row} has {min(40, len(wanted))}. Type row {row} again.")
+    return have
+
+
 # ── the change ──
 
 class Change:
@@ -204,8 +233,7 @@ class Change:
             if not verify_all_combinations(bytes(key), parts, t=2):
                 raise Stop("the parts do not give the key again")
             self.show(parts[0].hex())
-            while (typed := "".join(self.ask("Type or paste the part from where you have written it down: ").split()).lower()) != parts[0].hex():
-                self.say("That is not the same. Look again; the part is still on the screen above.")
+            typed = typed_part(parts[0].hex(), self.ask, self.say)
             _write(self.key_file, json.dumps({"key": list(bytes(key)), "own_part": parts[1].hex(), "chain_part": parts[2].hex()}).encode())
             self._remember(number=len(line.chapters), reason=reason, old=str(old.pubkey()), new=str(key.pubkey()), maker=line.maker, follows=line.chapters[-2].ended_by if len(line.chapters) > 1 else line.birth["tx"], name=line.birth["name"])
         else:
@@ -221,7 +249,8 @@ class Change:
         part_tx = await C.his_part_on_the_chain(address, self.net.reader)
         if not part_tx:
             raise Stop("the part on the chain cannot be read yet. Run the same command again in a minute")
-        typed = typed or "".join(self.ask("Your new part, for the proof: ").split())
+        while len(typed) < 130:
+            typed += _plain(self.ask("Your new part, for the proof (row by row or in one line): "))
         key, _ = await C.key_from_part(bytes.fromhex(typed), address, self.net.reader)
         if key != bytes(new):
             raise Stop("the two parts do not give the new key")

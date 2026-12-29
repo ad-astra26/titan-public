@@ -194,3 +194,30 @@ def test_the_tool_asks_his_own_server_and_says_that_it_takes_a_while(monkeypatch
     monkeypatch.setattr(T.Net, "is_the_right_network", wrong)
     assert T.main(["switch", "--titan-id", "luna", "--network", asked]) == 1
     assert asked_at == [expected] and "minute" in capsys.readouterr().out.split("STOPPED")[0]
+
+
+PART = "01" + "0123456789abcdef" * 8
+ROWS = [PART[i:i + 40] for i in range(0, 130, 40)]
+
+
+def _as_shown(row):
+    return " ".join(row[k:k + 4] for k in range(0, len(row), 4))
+
+
+@pytest.mark.parametrize("typed", (
+    [PART], [" ".join(map(_as_shown, ROWS))], [_as_shown(r) for r in ROWS], ["", *("    " + _as_shown(r).upper() for r in ROWS)],
+    ["\x1b[200~" + _as_shown(ROWS[0]), *map(_as_shown, ROWS[1:3]), _as_shown(ROWS[3]) + "\x1b[201~"], [_as_shown(ROWS[0]), "0000", ROWS[1], "", ROWS[2] + ROWS[3]], [ROWS[0], PART]))
+def test_his_part_is_taken_in_one_line_or_row_by_row(typed):
+    """It stands on the screen in four rows, so it is typed and pasted in four rows. A right row stays when the next
+    one is wrong.
+    """
+    left = list(typed)
+    assert T.typed_part(PART, lambda _q: left.pop(0), lambda _t: None) == PART and not left
+
+
+def test_a_mistake_in_his_part_is_named_by_its_place():
+    said, left = [], [ROWS[0], _as_shown(ROWS[1])[:12] + "7" + _as_shown(ROWS[1])[13:], ROWS[1][:30], "ěščř" + ROWS[1][4:], ROWS[1], ROWS[2], ROWS[3]]
+    T.typed_part(PART, lambda _q: left.pop(0), said.append)
+    said = [t for t in said if "is right" not in t]
+    assert len(said) == 3 and "row 2" in said[0] and "group 3" in said[0] and "30" in said[1] and "40" in said[1] and "accents" in said[2]
+    assert not any(row in text.replace(" ", "") for row in ROWS for text in said), "what is said may be copied into a chat"
