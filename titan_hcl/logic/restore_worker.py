@@ -352,6 +352,29 @@ def _atomic_swap_into_data(scratch_dir: str, install_root: str) -> None:
     _print(f"resurrected state swapped into {data_dir}")
 
 
+def _rest_into_place(container: str, install_root: str) -> list:
+    """What a backup holds outside data/ (his settings, his chronicles) goes where he reads it. A file that is there
+    already is kept beside it. Only the places a backup names are touched: the container can be a folder its owner
+    chose, with other things in it.
+    """
+    from titan_hcl.logic.backup import RebirthBackup
+    named = [p for tier in (RebirthBackup.PERSONALITY_PATHS, RebirthBackup.TIMECHAIN_PATHS, RebirthBackup.WEEKLY_EXTRA_PATHS) for p, _ in tier if not p.startswith("data/")]
+    placed = []
+    for rel in named:
+        src, dest = os.path.join(container, rel), os.path.join(install_root, rel)
+        if not os.path.exists(src):
+            continue
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if os.path.exists(dest):
+            os.replace(dest, f"{dest}.before_recovery.{int(time.time())}")
+        shutil.move(src, dest)
+        placed.append(rel)
+    for folder in sorted({os.path.dirname(os.path.join(container, rel)) for rel in named} | {container}, key=len, reverse=True):
+        if os.path.isdir(folder) and not os.listdir(folder):
+            os.rmdir(folder)
+    return placed
+
+
 def restore_body_from_chain(
     *,
     key_bytes: bytes,
@@ -449,6 +472,9 @@ def restore_body_from_chain(
             if done:
                 _print(f"The index of his chain: {done}")
         _atomic_swap_into_data(scratch_data, install_root)
+        placed = _rest_into_place(scratch_container, install_root)
+        if placed:
+            _print(f"Put in their place: {', '.join(placed)}")
         if isinstance(birth, str):
             result.errors.append(f"what he was born with was NOT written: {birth}")
             _print(result.errors[-1])

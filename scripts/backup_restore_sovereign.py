@@ -3,15 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
-import hashlib
 import os
-import shutil
 import sys
-import time
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
+from typing import Optional
 
 # Repo root must be ahead of scripts/ on sys.path so `import titan_hcl` resolves
 # to the package, not scripts/titan_hcl.py (the agent entry). scripts/ is added
@@ -19,18 +14,6 @@ from typing import Awaitable, Callable, Optional
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
-
-from titan_hcl.logic.backup_memo_v3 import (  # noqa: E402
-    derive_backup_url_key,
-    parse_v3_memo,
-    read_url,
-)
-from titan_hcl.logic.backup_crypto import (  # noqa: E402
-    decrypt_component_tarball,
-    derive_master_key,
-)
-from titan_hcl.logic.backup_restore import apply_event_components  # noqa: E402
-from titan_hcl.logic.backup_zk_commit import compute_event_merkle_root  # noqa: E402
 
 from titan_hcl.logic.restore_worker import (  # noqa: E402
     PROTOCOL_BANNER,
@@ -45,6 +28,7 @@ from titan_hcl.logic.restore_worker import (  # noqa: E402
     resurrect_from_chain,
     restore_body_from_chain,
     _atomic_swap_into_data,
+    _print,
     RestoreWorker,
 )
 
