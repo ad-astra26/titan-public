@@ -57,6 +57,8 @@ def him(titan_data_dir, monkeypatch):
         CREATE TABLE self_insights(id INTEGER PRIMARY KEY, timestamp REAL, sub_mode TEXT);
         CREATE TABLE coding_exercises(id INTEGER PRIMARY KEY, timestamp REAL, concept TEXT);""")
     episodic.execute("CREATE TABLE episodic_memory(id INTEGER PRIMARY KEY, created_at REAL, event_type TEXT, description TEXT, person_id TEXT)")
+    chats = sqlite3.connect(titan_data_dir / "agno_sessions.db", check_same_thread=False)
+    chats.execute("CREATE TABLE titan_sessions(session_id TEXT PRIMARY KEY, user_id TEXT, runs JSON, created_at INTEGER, updated_at INTEGER)")
     conscious.execute("CREATE TABLE epochs(epoch_id INTEGER PRIMARY KEY, timestamp REAL)")
     conscious.execute("INSERT INTO epochs VALUES (4711, ?)", (time.time() - 1,))
     for c in (inner, episodic, conscious):
@@ -64,8 +66,12 @@ def him(titan_data_dir, monkeypatch):
 
     def act(when):
         inner.execute("INSERT INTO creative_works(timestamp, work_type, assessment_score) VALUES (?, 'art', 0.9)", (when,))
-        episodic.execute("INSERT INTO episodic_memory(created_at, event_type, description, person_id) VALUES (?, 'conversation', 'Conversation with X: a secret thing', 'person-7')", (when,))
-        inner.commit(), episodic.commit()
+        # A talk as the chat keeps it: text in text; the run's own moment is the start of the program, only the message knows when it was said.
+        turns = [{"created_at": 1, "messages": [{"role": "system", "created_at": int(at)}, {"role": "user", "content": "a secret thing", "created_at": int(at)}]} for at in (when - 7200, when)]
+        chats.execute("INSERT INTO titan_sessions VALUES ('s', 'person-7', ?, ?, ?)", (json.dumps(json.dumps(turns)), int(when) - 7200, int(when) + 1))
+        # The judge writes about it later, not about every talk, and never about the maker's: his row is not the talk.
+        episodic.execute("INSERT INTO episodic_memory(created_at, event_type, description, person_id) VALUES (?, 'conversation', 'Conversation with X', 'the judge')", (when,))
+        inner.commit(), episodic.commit(), chats.commit()
     yield act
     for w in keep:
         w.close()
@@ -114,7 +120,7 @@ def _he_acts_and_it_is_written_down(him, titan_data_dir):
     """One act while the worker looks; returns the line of that minute once what he did stands in it."""
     before = len(_lines(titan_data_dir))
     _until(lambda: len(_lines(titan_data_dir)) > before, "a line")
-    when = time.time()
+    when = time.time() // 1 + 0.5       # the chat keeps whole seconds
     him(when)
 
     def line():
@@ -135,7 +141,7 @@ def test_the_running_worker_writes_what_he_felt_sensed_and_did(him, titan_data_d
     assert got["hormones"]["CURIOSITY"] == pytest.approx(1.5) and got["threshold"]["CURIOSITY"] == pytest.approx(1.5)
     assert got["senses"]["outer_body.network_monitor_stats.ping_variance"] == pytest.approx(.25)
     assert {n: v for n, v in got["senses"].items() if n.endswith(".signal")} == {f"{part}.signal": .75 for part in felt_record.PARTS if part != "outer_body"}
-    assert got["doing"] == [["talks", "person-7"], ["makes a picture", 0.9]]
+    assert sorted(got["doing"]) == [["makes a picture", 0.9], ["talks", "person-7"]]
 
 
 def test_nothing_that_was_said_and_no_copy_of_his_works_gets_in(him, titan_data_dir):

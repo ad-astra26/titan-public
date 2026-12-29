@@ -39,7 +39,6 @@ FIXED = {"felt": FELT, "swing": FELT, "balance": list(PARTS), "messengers": MESS
 
 # word, database, table, column of the moment, further condition, what goes with the word
 _ACTS = (
-    ("talks", "episodic_memory", "episodic_memory", "created_at", "event_type = 'conversation'", "person_id"),
     ("learns a word", "episodic_memory", "episodic_memory", "created_at", "event_type = 'word_learned'", "description"),
     ("makes a picture", "inner_memory", "creative_works", "timestamp", "work_type = 'art'", "assessment_score"),
     ("makes music", "inner_memory", "creative_works", "timestamp", "work_type = 'audio'", "assessment_score"),
@@ -79,11 +78,28 @@ def signals(part: str, source) -> dict[str, float]:
     return found
 
 
+def _talks(start: float, end: float) -> list[tuple[float, list]]:
+    """Every sentence said to him, with its moment and the person's id. From the chat's own store: the `conversation`
+    rows of his episodic memory come from the judge, later, not for every talk and never for the maker's. A run's
+    own time is the start of the program; the message knows its moment. The database picks the two fields out, so
+    no text of a talk is loaded here.
+    """
+    path = resolve_data_path("agno_sessions.db")
+    if not Path(path).exists():
+        return []
+    runs = "CASE json_type(s.runs) WHEN 'text' THEN json_extract(s.runs, '$') ELSE s.runs END"      # agno keeps text in text
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as c:
+        rows = c.execute(f"""SELECT at, user_id FROM (SELECT s.user_id, (SELECT MAX(json_extract(m.value, '$.created_at')) FROM json_each(r.value, '$.messages') m
+                WHERE json_extract(m.value, '$.role') = 'user') AS at FROM titan_sessions s, json_each({runs}) r WHERE s.updated_at >= ? AND s.runs IS NOT NULL)
+            WHERE at >= ? AND at < ?""", (int(start), start, end)).fetchall()
+    return [(float(at), ["talks", who]) for at, who in rows]
+
+
 def acts(start: float, end: float, newest: int = 5000) -> list[tuple[float, list]]:
     """Everything he did between two moments, with its moment, in the order it happened; looked for among the
     `newest` rows of each table. Raises when a database cannot be read: the caller tries again later.
     """
-    did = []
+    did = _talks(start, end)
     for word, base, table, moment, condition, extra in _ACTS:
         path = resolve_data_path(f"{base}.db")
         if not Path(path).exists():
