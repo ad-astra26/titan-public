@@ -116,6 +116,11 @@ def _get_plugin(request: Request):
     return request.app.state.titan_state
 
 
+def _his_address(titan_state) -> str:
+    """The address of the key he signs with today, "" while it is not known. Every door that names it asks here."""
+    return str(getattr(titan_state.network, "pubkey", "") or "") if titan_state.network else ""
+
+
 def _get_state(request: Request):
     """Canonical accessor — preferred over _get_plugin in new code."""
     return request.app.state.titan_state
@@ -478,6 +483,7 @@ async def get_status(request: Request):
                 "score": round(mood_score, 4),
             },
             "energy_state": energy_state,
+            "address": _his_address(titan_state),
             "sol_balance": round(sol_balance, 6),
             "life_force": life_force,
             "sovereignty_pct": round(sovereignty, 2),
@@ -8320,39 +8326,21 @@ async def get_v4_kin_emot(request: Request):
 
 @router.get("/v1/kin/identity")
 async def get_v1_kin_identity(request: Request):
-    """P11: Identity handshake for peer discovery. Returns Titan's Solana address, genesis NFT, and kin protocol
-    version. Reads from config.toml (wallet keypair path) + titan_params.toml — zero subprocess coordination.
+    """P11: Identity handshake for peer discovery: his id, the address of his key, his birth certificate and the
+    version of the protocol.
     """
     try:
-        import tomllib as _toml
-        from pathlib import Path as _P
-        titan_id = "T1"
-        solana_pubkey = ""
-        genesis_nft = ""
-        # Read merged config for genesis NFT + keypair path
+        titan_id, genesis_nft = "T1", ""
         try:
             _cfg = load_titan_params()
-            soul = _cfg.get("soul", {})
-            genesis_nft = soul.get("genesis_nft_address", "")
+            genesis_nft = _cfg.get("soul", {}).get("genesis_nft_address", "")
             titan_id = _cfg.get("titan_id", "T1")
-            # Derive Solana address from the keypair file on disk
-            kp_path = _P(soul.get("keypair_path", "~/.config/solana/id.json")
-                         ).expanduser()
-            if kp_path.exists():
-                try:
-                    from titan_hcl.utils.solana_client import \
-                        load_keypair_from_json
-                    kp = load_keypair_from_json(str(kp_path))
-                    if kp is not None:
-                        solana_pubkey = str(kp.pubkey())
-                except Exception:
-                    pass
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning("[Dashboard] /v1/kin/identity: his settings could not be read: %s", e)
         return _ok({
             "kin_protocol_version": 1,
             "titan_id": titan_id,
-            "solana_pubkey": solana_pubkey,
+            "solana_pubkey": _his_address(_get_plugin(request)),
             "genesis_nft": genesis_nft,
             "endpoints": [
                 "/v1/kin/identity",
@@ -8697,7 +8685,7 @@ async def get_kin_signature(request: Request):
         _concept_confs = _msl_data.get("concept_confidences", {})
 
         return _ok({
-            "pubkey": os.environ.get("TITAN_PUBKEY", ""),
+            "pubkey": _his_address(titan_state),
             "name": os.environ.get("TITAN_INSTANCE", "Titan"),
             "developmental_age": pi.get("cluster_count", 0),
             "maturity": ns.get("maturity", 0.0),
