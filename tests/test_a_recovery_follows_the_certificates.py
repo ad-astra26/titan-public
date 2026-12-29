@@ -148,6 +148,22 @@ def test_notes_of_strangers_neither_stop_nor_change_a_recovery(world):
     assert key == bytes(world.key) and memory == b"his own words " * 50
 
 
+def test_a_recovery_reads_only_the_notes_about_backups(world, monkeypatch):
+    """The list of his notes shows their text."""
+    world.backup(b"what he lived through " * 50)
+    about_backups = [s for s, n in asyncio.run(world.chain.history(str(world.key.pubkey()))) if "v=3;" in n]
+    others = [world.chain.memo(f"TITAN:EPOCH|root={n:064x}", world.key) for n in range(40)]
+    asked, real = [], world.chain.transaction
+
+    async def transaction(sig):
+        asked.append(sig)
+        return await real(sig)
+    monkeypatch.setattr(world.chain, "transaction", transaction)
+    _, words, _ = world.comes_back(world.key.pubkey(), world.part)
+    assert words == b"what he lived through " * 50
+    assert set(about_backups) <= set(asked) and not set(others) & set(asked), f"{len(set(others) & set(asked))} of 40 notes about other things were fetched"
+
+
 def test_the_part_from_before_the_change_is_explained(world, capsys):
     before = world.part
     old = world.goes_on()

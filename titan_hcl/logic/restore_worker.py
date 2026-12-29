@@ -424,10 +424,12 @@ def restore_body_from_chain(
 
     async def _from(address: str, key: bytes, until: Optional[str]) -> ResurrectionResult:
         async def _sig_lister() -> list:
-            sigs = [s for s, notes in await reader.history(address) if notes or s == until]
+            notes = await reader.history(address)       # newest first
+            sigs = [s for s, _ in notes]
             if until and until not in sigs:
                 raise Unprovable(f"the certificate says his own history ends with {until}, and this RPC server does not list it")
-            return sigs[sigs.index(until):] if until else sigs      # newest first: what was written after `until` is not his any more
+            his = notes[sigs.index(until):] if until else notes      # what was written after `until` is not his any more
+            return [s for s, text in his if "v=3;" in text]          # the list shows what each note says: only those about a backup are fetched and checked
 
         async def _memo_fetcher(sig: str) -> Optional[str]:
             signers, notes = signed_notes(await reader.transaction(sig))
