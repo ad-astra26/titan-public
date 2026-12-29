@@ -276,8 +276,7 @@ class CommandRegistry:
                 body = resp.json()
                 d = body.get("data", body)
                 label = d.get("mood_label", "Unknown")
-                clear = d.get("neuromod_confidence")
-                return f"Current mood: {label}" + (f" ({clear:.0%} clear)" if clear else "")
+                return f"Current mood: {label}"
             return "Mood endpoint unavailable."
         except Exception as e:
             return f"Cannot fetch mood: {e}"

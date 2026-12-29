@@ -50,4 +50,4 @@ def test_the_mood_command_says_the_same(monkeypatch):
         async def get(self, _url):
             return SimpleNamespace(status_code=200, json=lambda: {"data": {"mood_label": "Wonder", "neuromod_confidence": 0.96, "current_score": None, "mood_delta": None}})
     monkeypatch.setattr(commands.httpx, "AsyncClient", Web)
-    assert asyncio.run(commands.CommandRegistry("http://him")._cmd_mood("", "u")) == "Current mood: Wonder (96% clear)"
+    assert asyncio.run(commands.CommandRegistry("http://him")._cmd_mood("", "u")) == "Current mood: Wonder"
