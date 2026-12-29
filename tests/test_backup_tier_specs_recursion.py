@@ -95,20 +95,11 @@ def test_tier_specs_timechain_hint_set(tmp_path):
     tc_dir.mkdir()
     (tc_dir / "chain_main.bin").write_bytes(b"x")
     (tc_dir / "chain_episodic.bin").write_bytes(b"y")
+    (tc_dir / "index.db").write_bytes(b"z")
     paths = [(str(tc_dir), "timechain")]
     specs = rb._tier_specs_from_paths(paths)
-    # All timechain .bin files should pick up the timechain_bin hint
-    assert all(s.format_hint == "timechain_bin" for s in specs)
-
-
-def test_tier_specs_explicit_format_hint_passed_through(tmp_path):
-    rb = RebirthBackup.__new__(RebirthBackup)
-    f = tmp_path / "weird.dat"
-    f.write_bytes(b"x")
-    specs = rb._tier_specs_from_paths(
-        [(str(f), "weird.dat")], format_hint="db",
-    )
-    assert specs[0].format_hint == "db"
+    # Only the chain files grow at their end alone; the index beside them is a database
+    assert {s.arc_name: s.format_hint for s in specs} == {"timechain/chain_main.bin": "timechain_bin", "timechain/chain_episodic.bin": "timechain_bin", "timechain/index.db": None}
 
 
 def test_tier_specs_empty_dir_yields_no_specs(tmp_path):

@@ -467,6 +467,12 @@ def restore_body_from_chain(
     line, result, key_part, birth = asyncio.run(_newest_backup())
 
     if result.status in ("resurrected", "resurrected_partial") and commit:
+        chain_dir = os.path.join(scratch_data, "timechain")
+        if os.path.isdir(chain_dir):
+            from titan_hcl.logic.timechain import make_index_whole
+            done = make_index_whole(chain_dir, titan_id)
+            if done:
+                _print(f"The index of his chain: {done}")
         _atomic_swap_into_data(scratch_data, install_root)
         if isinstance(birth, str):
             result.errors.append(f"what he was born with was NOT written: {birth}")

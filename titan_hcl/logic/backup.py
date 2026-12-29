@@ -1784,7 +1784,7 @@ class RebirthBackup:
         finally:
             shutil.rmtree(scratch, ignore_errors=True)
 
-    def _tier_specs_from_paths(self, paths, format_hint=None):
+    def _tier_specs_from_paths(self, paths):
         """Convert PERSONALITY_PATHS-style tuples into TierFileSpec records for the unified pipeline."""
         from pathlib import Path
 
@@ -1800,10 +1800,8 @@ class RebirthBackup:
             return any(suffix in name for suffix in IGNORE_SUFFIXES)
 
         def _hint_for(path: str) -> Optional[str]:
-            h = format_hint
-            if h is None and path.endswith(".bin") and "timechain" in path:
-                h = "timechain_bin"
-            return h
+            """Only the chain files grow at their end alone; the index beside them is a database."""
+            return "timechain_bin" if path.endswith(".bin") and "timechain" in path else None
 
         specs = []
         for entry in paths:
@@ -1932,8 +1930,7 @@ class RebirthBackup:
             logger.error("[Backup] build-stage: manifest load failed: %s", e)
             return None
         p_specs = self._tier_specs_from_paths(self.PERSONALITY_PATHS)
-        t_specs = self._tier_specs_from_paths(
-            self.TIMECHAIN_PATHS, format_hint="timechain_bin")
+        t_specs = self._tier_specs_from_paths(self.TIMECHAIN_PATHS)
         # conformance: soul ships on weekly Sundays AND on every baseline
         # event (a baseline is a full snapshot of all in-scope paths).
         _cad, _depth = self._rebase_params()

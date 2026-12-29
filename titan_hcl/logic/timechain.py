@@ -1,5 +1,6 @@
 """TimeChain — Proof of Thought Tripartite Memory Architecture."""
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -1644,6 +1645,44 @@ class TimeChain:
 
     # ── Rebuild Index ──────────────────────────────────────────────────
 
+    _INSERT_ROW = ("INSERT OR REPLACE INTO block_index (block_hash, fork_id, block_height, timestamp, epoch_id, thought_type, source, significance, chi_spent, "
+                   "neuromod_da, neuromod_ach, neuromod_ne, tags, cross_refs, db_ref, file_offset) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+
+    def _rows_from_files(self):
+        """(fork, row of the index) for every block in the chain files. How he felt and the cross references are not in
+        the files; a row made here has none.
+        """
+        files = [(f, self._get_chain_file_path(f)) for f in FORK_NAMES]
+        for side in sorted(self._sidechain_dir.glob("sc_*.bin")):
+            number = side.stem.split("_")[1]
+            if number.isdigit():
+                files.append((int(number), side))
+        for fork_id, path in files:
+            if not path.exists():
+                continue
+            for piece in walk_chain_file(path):
+                if piece.kind != "block":
+                    logger.warning("[TimeChain] fork %d: %s at byte %d, %d bytes", fork_id, piece.kind, piece.offset, piece.end - piece.offset)
+                    continue
+                h = piece.header
+                try:
+                    payload = piece.to_block().payload
+                except Exception as e:
+                    logger.error("[TimeChain] fork %d height %d is not indexed, its text cannot be read: %s", fork_id, h.block_height, e)
+                    continue
+                yield fork_id, (sha256(piece.header_bytes), h.fork_id, h.block_height, h.timestamp, h.epoch_id, payload.thought_type, payload.source, payload.significance,
+                                h.chi_spent, 0.0, 0.0, 0.0, str(payload.tags) if payload.tags else "", "[]", payload.db_ref, piece.offset)
+
+    def add_missing_rows(self) -> int:
+        """A row for every block that has none. What is there stays as it is: it holds more than the files do."""
+        with contextlib.closing(sqlite3.connect(str(self._index_db_path))) as conn, conn:
+            conn.execute("PRAGMA busy_timeout=10000")
+            there = {h for h, in conn.execute("SELECT block_hash FROM block_index")}
+            new = [row for _, row in self._rows_from_files() if row[0] not in there]
+            conn.executemany(self._INSERT_ROW, new)
+        self._total_blocks += len(new)
+        return len(new)
+
     def rebuild_index(self):
         """Rebuild the entire index from chain files."""
         logger.info("[TimeChain] Rebuilding index from chain files (fast path)...")
@@ -1684,62 +1723,11 @@ class TimeChain:
             block_rows: list[tuple] = []
             tip_per_fork: dict[int, tuple[int, bytes]] = {}
 
-            def _scan_into_memory(fork_id: int, path: Path) -> int:
-                """Read a chain file end-to-end, append rows to block_rows, update tip_per_fork. Returns blocks scanned."""
-                count = 0
-                for piece in walk_chain_file(path):
-                    if piece.kind != "block":
-                        logger.warning("[TimeChain] fork %d: %s at byte %d, %d bytes", fork_id, piece.kind,
-                                       piece.offset, piece.end - piece.offset)
-                        continue
-                    header = piece.header
-                    try:
-                        payload = piece.to_block().payload
-                    except Exception as e:
-                        logger.error("[TimeChain] fork %d height %d is not indexed, its text cannot be read: %s",
-                                     fork_id, header.block_height, e)
-                        continue
-                    bh = sha256(piece.header_bytes)
-                    refs_str = "[]"  # cross_refs not preserved on rebuild
-                    tags_str = str(payload.tags) if payload.tags else ""
-                    block_rows.append((
-                        bh,
-                        header.fork_id,
-                        header.block_height,
-                        header.timestamp,
-                        header.epoch_id,
-                        payload.thought_type,
-                        payload.source,
-                        payload.significance,
-                        header.chi_spent,
-                        0.0, 0.0, 0.0,  # neuromods (not preserved on rebuild)
-                        tags_str,
-                        refs_str,
-                        payload.db_ref,
-                        piece.offset,
-                    ))
-                    cur = tip_per_fork.get(fork_id)
-                    if cur is None or header.block_height > cur[0]:
-                        tip_per_fork[fork_id] = (header.block_height, bh)
-                    count += 1
-                return count
-
             scan_t0 = time.time()
-            for fork_id, name in FORK_NAMES.items():
-                path = self._get_chain_file_path(fork_id)
-                if path.exists():
-                    n = _scan_into_memory(fork_id, path)
-                    logger.info(
-                        "[TimeChain] fork %d (%s): %d blocks scanned",
-                        fork_id, name, n)
-
-            for sc_file in sorted(self._sidechain_dir.glob("sc_*.bin")):
-                try:
-                    fork_id_str = sc_file.stem.split("_")[1]
-                    fork_id = int(fork_id_str)
-                except (IndexError, ValueError):
-                    continue
-                _scan_into_memory(fork_id, sc_file)
+            for fork_id, row in self._rows_from_files():
+                block_rows.append(row)
+                if fork_id not in tip_per_fork or row[2] > tip_per_fork[fork_id][0]:
+                    tip_per_fork[fork_id] = (row[2], row[0])
 
             scan_elapsed = time.time() - scan_t0
             self._total_blocks = len(block_rows)
@@ -1749,15 +1737,7 @@ class TimeChain:
 
             # 6. Bulk insert (single transaction)
             insert_t0 = time.time()
-            conn.executemany(
-                "INSERT OR REPLACE INTO block_index "
-                "(block_hash, fork_id, block_height, timestamp, epoch_id, "
-                " thought_type, source, significance, chi_spent, "
-                " neuromod_da, neuromod_ach, neuromod_ne, "
-                " tags, cross_refs, db_ref, file_offset) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                block_rows,
-            )
+            conn.executemany(self._INSERT_ROW, block_rows)
 
             # 7. Update fork tips (one UPDATE per fork, not per block)
             for fork_id, (height, h) in tip_per_fork.items():
@@ -1778,3 +1758,33 @@ class TimeChain:
                 scan_elapsed, insert_elapsed, scan_elapsed + insert_elapsed)
         finally:
             conn.close()
+
+
+def make_index_whole(data_dir: str, titan_id: str) -> str:
+    """For the chain a recovery has just brought back, before anything runs on it: says what had to be done to its
+    index, "" for nothing.
+    """
+    db = Path(data_dir) / "index.db"
+
+    def sound() -> bool:
+        try:
+            with contextlib.closing(sqlite3.connect(str(db))) as conn:
+                return conn.execute("PRAGMA integrity_check(1)").fetchone()[0] == "ok" and bool(conn.execute("SELECT 1 FROM block_index LIMIT 1").fetchone())
+        except sqlite3.DatabaseError:
+            return False
+    ok, done = db.exists() and sound(), []
+    if db.exists() and not ok:
+        with contextlib.suppress(sqlite3.DatabaseError), contextlib.closing(sqlite3.connect(str(db))) as conn:
+            conn.execute("REINDEX")
+        ok = sound()
+        if ok:
+            done.append("put in order")
+    if not ok:                                      # the last resort: how he felt at each block is lost with it
+        for end in ("", "-wal", "-shm"):
+            Path(f"{db}{end}").unlink(missing_ok=True)
+        TimeChain(data_dir=data_dir, titan_id=titan_id).rebuild_index()
+        return "made anew from the chain; how he felt at each block stood only in the lost one"
+    missing = TimeChain(data_dir=data_dir, titan_id=titan_id).add_missing_rows()
+    if missing:
+        done.append(f"{missing} blocks entered that were missing in it")
+    return ", ".join(done)

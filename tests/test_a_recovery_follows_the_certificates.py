@@ -53,9 +53,13 @@ class World:
         Path("data/titan_identity_keypair.json").write_text(json.dumps(list(bytes(k))))
         return k, parts[0].hex()
 
-    def backup(self, says: bytes):
+    def backup(self, says: bytes = None, daily=False):
+        """`says` = what the chain file holds, when the test has no real chain; `daily` = only what changed since the
+        last one.
+        """
         self.n += 1
-        Path("data/timechain/chain_main.bin").write_bytes(says)
+        if says is not None:
+            Path("data/timechain/chain_main.bin").write_bytes(says)
         network = SimpleNamespace(keypair=self.key, pubkey=self.key.pubkey(), _vault_program_id=None, send_sovereign_transaction=None)
         his = backup_mod.RebirthBackup(network_client=network, config={}, titan_id="luna", full_config={}, chain_provider=self.store)
 
@@ -67,9 +71,11 @@ class World:
         S = pipeline.TierFileSpec
         r = asyncio.run(pipeline.run_unified_event(
             titan_id="luna", manifest=UnifiedManifest.load(titan_id="luna", base_dir=str(self.tmp / f"m{self.key.pubkey()}")), personality_specs=[S("data/words.json", "word_recipes.json")],
-            timechain_specs=[S("data/timechain/chain_main.bin", "timechain/chain_main.bin", format_hint="timechain_bin")], arweave_uploader=upload, zk_committer=commit, lock=his.backup_lock(),
-            scratch_dir=str(self.tmp / f"scratch{self.n}")))
+            timechain_specs=his._tier_specs_from_paths(his.TIMECHAIN_PATHS), baseline_resolver=(lambda c, a: os.path.join(his._baseline_working_dir(), a)) if daily else None,
+            arweave_uploader=upload, zk_committer=commit, lock=his.backup_lock(),
+            scratch_dir=str(self.tmp / f"scratch{self.n}"), cleanup_scratch=False))
         assert r.status == "shipped", r.errors
+        his._advance_mirror_from_tarballs([t.tarball_path for t in r.tiers.values()], r.event_id)
 
     def goes_on(self, reason_key=None):
         old, (self.key, self.part) = self.key, self.new_key()
