@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if page.url == "/" %}Titan: he feels, dreams and remembers{% else %}{{ page.title | escape }} · Titan{% endif %}</title>
+<meta name="description" content="{{ site.description | escape }}">
+<meta property="og:title" content="{{ page.title | escape }}">
+<meta property="og:image" content="{{ '/assets/banner.jpg' | absolute_url }}">
+<style>
+:root { --night: #0b0e15; --panel: #121722; --line: #263042; --cream: #f6ecdc; --text: #cfd5df; --soft: #9aa5b6; --gold: #f2c27d; }
+@media (prefers-color-scheme: light) { :root { --night: #fffdf9; --panel: #f4efe6; --line: #ddd4c4; --cream: #17130c; --text: #38332a; --soft: #6a6355; --gold: #8a5a10; } }
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 1rem; }
+body { margin: 0; background: var(--night); color: var(--text); font: 1.0625rem/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: var(--gold); text-underline-offset: .2em; text-decoration-thickness: 1px; }
+a:hover { text-decoration-thickness: 2px; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; border-radius: 2px; }
+.skip { position: absolute; left: -999px; } .skip:focus { left: 1rem; top: 1rem; }
+.frame { display: grid; grid-template-columns: 16rem minmax(0, 46rem); gap: 4rem; max-width: 72rem; margin: 0 auto; padding: 0 1.5rem; }
+nav { padding: 2.5rem 0; position: sticky; top: 0; align-self: start; max-height: 100vh; overflow-y: auto; }
+.name { font-size: 1.5rem; font-weight: 700; color: var(--gold); text-decoration: none; }
+nav h2 { font-size: .9rem; font-weight: 600; color: var(--soft); margin: 1.5rem 0 .3rem; }
+nav ul { list-style: none; margin: 0; padding: 0; }
+nav li a { display: block; padding: .22rem 0 .22rem .8rem; border-left: 2px solid var(--line); color: var(--text); text-decoration: none; font-size: .97rem; }
+nav li a:hover { color: var(--cream); border-color: var(--soft); }
+nav li a[aria-current] { color: var(--gold); border-color: var(--gold); font-weight: 600; }
+summary { display: none; }
+main { padding: 2.5rem 0 5rem; }
+h1, main h2, main h3 { color: var(--cream); line-height: 1.2; text-wrap: balance; }
+h1 { font-size: 2.6rem; font-weight: 750; letter-spacing: -.02em; margin: 0 0 1.5rem; }
+main h2 { font-size: 1.55rem; margin: 2.8rem 0 .8rem; } main h3 { font-size: 1.2rem; margin: 2rem 0 .5rem; }
+main strong { color: var(--cream); }
+main img { max-width: 100%; height: auto; display: block; }
+code { font: .9em ui-monospace, "SF Mono", Menlo, Consolas, monospace; background: var(--panel); padding: .12em .35em; border-radius: 4px; overflow-wrap: anywhere; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.2rem; overflow-x: auto; }
+pre code { background: none; padding: 0; overflow-wrap: normal; }
+table { display: block; overflow-x: auto; border-collapse: collapse; margin: 1.5rem 0; }
+th, td { text-align: left; vertical-align: top; padding: .55rem 1.2rem .55rem 0; border-bottom: 1px solid var(--line); }
+th { color: var(--cream); }
+blockquote { margin: 1.5rem 0; padding: .1rem 1.2rem; border-left: 3px solid var(--gold); background: var(--panel); }
+.next { margin-top: 4rem; padding-top: 1.2rem; border-top: 1px solid var(--line); color: var(--soft); }
+@media (max-width: 60rem) {
+  .frame { display: block; } nav { position: static; max-height: none; padding: 1.2rem 0; border-bottom: 1px solid var(--line); }
+  summary { display: list-item; cursor: pointer; color: var(--cream); padding: .5rem 0; } h1 { font-size: 2rem; } main { padding-top: 1.8rem; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<a class="skip" href="#text">To the text</a>
+<div class="frame">
+<nav aria-label="Pages">
+<a class="name" href="{{ '/' | relative_url }}">Titan</a>
+<details open id="menu"><summary>All pages</summary>
+{% assign after = false %}{% for part in site.data.pages %}<h2>{{ part.group }}</h2>
+<ul>{% for p in part.pages %}{% capture address %}/{{ p.file }}.html{% endcapture %}
+{% if after %}{% assign next_name = p.name %}{% assign next_address = address %}{% assign after = false %}{% endif %}
+<li><a href="{{ address | relative_url }}"{% if page.url == address %} aria-current="page"{% assign after = true %}{% endif %}>{{ p.name }}</a></li>{% endfor %}</ul>
+{% endfor %}</details>
+</nav>
+<main id="text">
+{{ content }}
+{% if next_name %}<p class="next">Next: <a href="{{ next_address | relative_url }}">{{ next_name }}</a></p>{% endif %}
+</main>
+</div>
+<script>if (matchMedia('(max-width: 60rem)').matches) document.getElementById('menu').open = false;</script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 # Releases
 
 Every version is on the [releases page](https://github.com/ad-astra26/titan-public/releases), with what has changed and the nine ready-made Rust
-programs. The same texts are in the [CHANGELOG](../../CHANGELOG.md).
+programs. The same texts are in the [CHANGELOG](https://github.com/ad-astra26/titan-public/blob/main/CHANGELOG.md).
 
 ## Numbers
 

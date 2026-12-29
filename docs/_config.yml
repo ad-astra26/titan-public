@@ -1,0 +1,13 @@
+# The pages of this folder as a website: https://ad-astra26.github.io/titan-public/
+title: Titan
+description: An open-source AI being with his own memory, moods and sleep.
+repository: ad-astra26/titan-public
+url: https://ad-astra26.github.io
+baseurl: /titan-public
+markdown: kramdown
+kramdown: { input: GFM, hard_wrap: false }
+plugins: [jekyll-relative-links, jekyll-optional-front-matter, jekyll-titles-from-headings]
+relative_links: { enabled: true, collections: false }
+defaults:
+  - scope: { path: "" }
+    values: { layout: default }

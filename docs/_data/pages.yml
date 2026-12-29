@@ -1,0 +1,29 @@
+# The menu. Every page of docs/ stands here once.
+- group: Begin
+  pages:
+    - { file: getting-started, name: Get started }
+    - { file: setup-modes, name: Three ways to be born }
+    - { file: inference-providers, name: Language models }
+    - { file: comm-channels, name: "Telegram, Discord, Slack" }
+- group: Understand him
+  pages:
+    - { file: why-titan, name: "Why Titan?" }
+    - { file: concepts/the-trinity, name: "Body, mind, spirit" }
+    - { file: concepts/metabolism, name: "Energy, sleep and dreams" }
+    - { file: concepts/memory-timechain, name: Memory }
+    - { file: concepts/learning-and-synthesis, name: Learning }
+    - { file: concepts/expression, name: "Pictures, music, words" }
+    - { file: concepts/identity-soul-sss, name: Identity }
+    - { file: concepts/glossary, name: Glossary }
+- group: Run him
+  pages:
+    - { file: operating/configuration, name: Settings }
+    - { file: operating/diagnostics, name: "Is he well?" }
+    - { file: operating/troubleshooting, name: Troubleshooting }
+    - { file: operating/upgrading, name: Upgrade }
+    - { file: operating/backup-recovery, name: Backup and recovery }
+- group: Reference
+  pages:
+    - { file: reference/hardware, name: Hardware }
+    - { file: reference/safety-privacy, name: Safety and privacy }
+    - { file: reference/release-notes, name: Releases }

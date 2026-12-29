@@ -157,3 +157,18 @@ def test_the_first_command_is_the_one_that_works():
         assert command in _page(page)
     for page in PAGES:
         assert "titan-public/main/scripts/setup_titan.sh" not in _page(page)
+
+
+def test_the_menu_of_the_website_has_every_page_once():
+    import yaml
+    menu = [p["file"] + ".md" for part in yaml.safe_load((ROOT / "docs/_data/pages.yml").read_text()) for p in part["pages"]]
+    assert sorted(menu) == sorted(str(p.relative_to(ROOT / "docs")) for p in (ROOT / "docs").rglob("*.md") if p.name != "index.md")
+
+
+@pytest.mark.parametrize("page", [p for p in PAGES if p.name != "README.md"], ids=lambda p: str(p.relative_to(ROOT)))
+def test_no_link_leaves_the_folder_that_is_the_website(page):
+    """On GitHub `../../CHANGELOG.md` works, on the website it is a dead link: what stands outside docs/ is linked by
+    its full address.
+    """
+    links = [m for m in re.findall(r"\]\(([^)\s#]+)", _page(page)) if "://" not in m]
+    assert [m for m in links if not (page.parent / m).resolve().is_relative_to(ROOT / "docs")] == []
