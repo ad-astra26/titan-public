@@ -92,7 +92,7 @@ class _Queue:
         return self._q.empty()
 
 
-def test_the_worker_run_with_the_catalogs_own_config_publishes_its_three_files_under_the_root(root, tmp_path):
+def test_the_worker_run_with_the_catalogs_own_config_publishes_its_three_files_under_the_root(root, tmp_path, titan_data_dir):
     """The whole path: the catalog the product builds → the config it gives the emot worker → the worker's entry
     function → three files on disk. They are under the root, and nowhere a path was built by hand.
     """

@@ -451,6 +451,15 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
                                  name="emot-cgn-heartbeat")
     hb_thread.start()
 
+    # The record of his inner life, one line a minute (logic/felt_record.py). It reads only; nothing in him depends on it.
+    felt_record = None
+    if emot_shm_bank is not None:
+        try:
+            from titan_hcl.logic.felt_record import FeltRecord
+            felt_record = FeltRecord(emot_shm_bank, titan_id).start()
+        except Exception as _fr_err:  # noqa: BLE001
+            logger.warning("[EmotCGNWorker] the record of his inner life did not start: %s", _fr_err)
+
     # ── Main loop ────────────────────────────────────────────────────
     # ── Microkernel — readiness/hibernate reporter ──
     from titan_hcl.core.readiness_reporter import trivial_reporter
@@ -579,6 +588,8 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
         if _b1_reporter.handles(msg_type):
             _b1_reporter.handle(msg)
             if _b1_reporter.should_exit():
+                if felt_record is not None:
+                    felt_record.stop()
                 break
             continue
 
@@ -594,6 +605,8 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
                 emot_cgn.save_state()
             except Exception as _se:
                 logger.warning("[EmotCGNWorker] save_state on shutdown failed: %s", _se)
+            if felt_record is not None:
+                felt_record.stop()
             _hb_stop.set()
             return
 

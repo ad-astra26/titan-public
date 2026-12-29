@@ -1,0 +1,242 @@
+"""The record of his inner life: once a minute one line says how each part of him stood, what came in from his
+senses, how far his messengers and hormones were from their normal, and what he was doing.
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import logging
+import re
+import sqlite3
+import threading
+import time
+import zlib
+from contextlib import closing
+from pathlib import Path
+
+import msgpack
+import numpy as np
+
+from titan_hcl.core.shadow_data_dir import resolve_data_path
+from titan_hcl.core.state_registry import RegistrySpec, StateRegistryReader, resolve_shm_root
+from titan_hcl.logic.hormonal_shm_reader import HORMONE_NAMES
+from titan_hcl.utils.silent_swallow import swallow_warn
+
+logger = logging.getLogger(__name__)
+
+MINUTE_S = 60.0     # one line
+LOOK_S = 1.0        # his matrices forget within a second or so: sixty looks tell the minute's mean to a tenth of its swing
+SENSES_S = 5.0      # the raw signals are slower and larger
+LATE_S = 120.0      # when all rows of a minute's acts are in
+MOST_SENSES = 2000  # a signal named after a person or a number would add names for ever
+
+PARTS = {"inner_body": 5, "inner_mind": 15, "inner_spirit": 45, "outer_body": 5, "outer_mind": 15, "outer_spirit": 45}
+MESSENGERS = ("DA", "5HT", "NE", "ACh", "Endorphin", "GABA")
+URGES = ("SPEAK", "ART", "MUSIC", "SOCIAL", "KIN_SENSE", "LONGING")
+FELT = [f"{part}.{i}" for part, n in PARTS.items() for i in range(n)]
+FIXED = {"felt": FELT, "swing": FELT, "balance": list(PARTS), "messengers": MESSENGERS, "normal": MESSENGERS, "sensitivity": MESSENGERS,
+         "hormones": HORMONE_NAMES, "threshold": HORMONE_NAMES, "urges": URGES}
+
+# word, database, table, column of the moment, further condition, what goes with the word
+_ACTS = (
+    ("talks", "episodic_memory", "episodic_memory", "created_at", "event_type = 'conversation'", "person_id"),
+    ("learns a word", "episodic_memory", "episodic_memory", "created_at", "event_type = 'word_learned'", "description"),
+    ("makes a picture", "inner_memory", "creative_works", "timestamp", "work_type = 'art'", "assessment_score"),
+    ("makes music", "inner_memory", "creative_works", "timestamp", "work_type = 'audio'", "assessment_score"),
+    ("says a sentence of his own", "inner_memory", "creative_journal", "timestamp", "action_type = 'speak'", "NULL"),
+    ("has a lesson", "inner_memory", "teacher_sessions", "timestamp", "1", "mode"),
+    ("looks something up", "inner_memory", "action_chains", "timestamp", "helper = 'web_search'", "NULL"),
+    ("understands a topic", "inner_memory", "knowledge_concepts", "created_at", "1", "topic"),
+    ("looks at himself", "inner_memory", "self_insights", "timestamp", "1", "sub_mode"),
+    ("practises code", "inner_memory", "coding_exercises", "timestamp", "1", "concept"),
+)
+_NOT_A_SENSE = re.compile(r"(^|[._])(ts|timestamp|created_at|last_\w*_time|epoch_id|current_epoch_id|schema_version)$|\.config\.")
+
+
+def _slot_of(part: str) -> RegistrySpec:
+    """The slot with the raw signals of a part, by its writer's own definition: with another size or version it does
+    not open.
+    """
+    at = importlib.import_module(f"titan_hcl.logic.{part}_sensor_refresh")
+    return RegistrySpec(name=at.SLOT_NAME, dtype=np.dtype("uint8"), shape=(at.MAX_PAYLOAD_BYTES,), schema_version=at.SCHEMA_VERSION, variable_size=True)
+
+
+def signals(part: str, source) -> dict[str, float]:
+    """The numbers in what is sent to a part. Text, clock times and lists of his works and memories are left out."""
+    found: dict[str, float] = {}
+
+    def walk(value, name):
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                walk(inner, f"{name}.{key}")
+        elif isinstance(value, (list, tuple)):
+            if len(value) <= 64 and all(isinstance(v, (int, float)) for v in value):
+                for i, inner in enumerate(value):
+                    walk(inner, f"{name}.{i}")
+        elif isinstance(value, (bool, int, float)) and not _NOT_A_SENSE.search(name):
+            found[name] = float(value)
+    walk(source, part)
+    return found
+
+
+def acts(start: float, end: float, newest: int = 5000) -> list[tuple[float, list]]:
+    """Everything he did between two moments, with its moment, in the order it happened; looked for among the
+    `newest` rows of each table. Raises when a database cannot be read: the caller tries again later.
+    """
+    did = []
+    for word, base, table, moment, condition, extra in _ACTS:
+        path = resolve_data_path(f"{base}.db")
+        if not Path(path).exists():
+            continue
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as c:
+            rows = c.execute(f"SELECT {moment}, {extra} FROM {table} WHERE id > (SELECT MAX(id) FROM {table}) - ? AND {condition} "
+                             f"AND {moment} >= ? AND {moment} < ?", (newest, start, end)).fetchall()
+        for at, more in rows:
+            if word == "learns a word":
+                known = re.search(r"'([^']+)'", more or "")
+                more = known[1] if known else None
+            did.append((at, [word, more]))
+    return sorted(did, key=lambda d: d[0])
+
+
+def balance_of(x: np.ndarray) -> list[float]:
+    """How much each part of him is of one piece (1 = all its values alike), mean over the looks."""
+    edges = np.cumsum([0, *PARTS.values()])
+    return [float(np.mean(1 - x[:, a:b].var(1) / 0.25)) for a, b in zip(edges, edges[1:])]
+
+
+class FeltRecord:
+    def __init__(self, bank, titan_id: str | None = None):
+        self.bank, self.path = bank, resolve_data_path("felt_record.db")
+        root = resolve_shm_root(titan_id)
+        self._senses = {part: StateRegistryReader(_slot_of(part), root) for part in PARTS}
+        from titan_hcl.logic.hormonal_shm_reader import NNS_HORMONAL_STATE
+        self._hormones = StateRegistryReader(NNS_HORMONAL_STATE, root)
+        self._names: dict[str, int] = {}
+        self._pulses = None
+        self._stop = threading.Event()
+        self._thread = None
+        with closing(self._open()) as c, c:
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("""CREATE TABLE IF NOT EXISTS record(minute REAL PRIMARY KEY, epoch INTEGER, looks INTEGER, asleep REAL, meditating REAL, life_force REAL,
+                great_pulses INTEGER, felt BLOB, swing BLOB, balance BLOB, messengers BLOB, normal BLOB, sensitivity BLOB, hormones BLOB, threshold BLOB,
+                urges BLOB, senses BLOB, doing TEXT)""")
+            c.execute("CREATE INDEX IF NOT EXISTS record_open ON record(minute) WHERE doing IS NULL")
+            c.execute("CREATE TABLE IF NOT EXISTS names(block TEXT, place INTEGER, name TEXT, PRIMARY KEY (block, place))")
+            c.executemany("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", [(block, i, n) for block, names in FIXED.items() for i, n in enumerate(names)])
+            self._names = dict(c.execute("SELECT name, place FROM names WHERE block = 'senses'"))
+        self._begin(None)
+
+    def _open(self):
+        return sqlite3.connect(self.path, timeout=10.0)
+
+    def start(self) -> "FeltRecord":
+        self._thread = threading.Thread(target=self._run, daemon=True, name="felt-record")
+        self._thread.start()
+        logger.info("[FeltRecord] one line a minute into %s", self.path)
+        return self
+
+    def stop(self) -> None:
+        """The minute that is not over is not written: a part of a minute is not a minute."""
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+
+    def _begin(self, minute) -> None:
+        self._minute, self._felt, self._heard, self._states, self._next_senses = minute, [], {}, [], 0.0
+
+    def _run(self) -> None:
+        while not self._stop.wait(LOOK_S):
+            try:
+                self.look(time.time())
+            except Exception as e:  # noqa: BLE001 — the record must never hold up his feelings
+                swallow_warn("[FeltRecord] look or line failed", e, key="logic.felt_record.look", throttle=60)
+
+    def look(self, now: float) -> None:
+        minute = now // MINUTE_S * MINUTE_S
+        if minute != self._minute:
+            done = self._minute, self._felt, self._heard, self._states
+            self._begin(minute)
+            if done[0] is not None and done[1]:
+                self._write(*done)
+            self._add_what_he_did(now)
+        parts = [getattr(self.bank, f"read_{part}_{n}d")() for part, n in PARTS.items()]
+        if all(parts):
+            self._felt.append(np.concatenate([np.asarray(p["values"], np.float32) for p in parts]))
+        if now >= self._next_senses:
+            self._next_senses = now + SENSES_S
+            for part, reader in self._senses.items():
+                raw = reader.read_variable()
+                for name, value in (signals(part, msgpack.unpackb(raw, raw=False, strict_map_key=False)) if raw else {}).items():
+                    total = self._heard.setdefault(name, [0.0, 0])
+                    total[0] += value
+                    total[1] += 1
+            asleep, meditation = self.bank.read_dream_state() or {}, self.bank.read_meditation_state() or {}
+            self._states.append((bool(asleep.get("is_dreaming")), bool((meditation.get("tracker") or {}).get("in_meditation"))))
+
+    def _write(self, minute, felt, heard, states) -> None:
+        x = np.stack(felt)
+        silent = [part for part in PARTS if not any(name.startswith(part + ".") for name in heard)]
+        if silent:
+            swallow_warn("[FeltRecord] no signal could be read for", LookupError(", ".join(silent)), key="logic.felt_record.silent", throttle=60, first_warn_exc_info=False)
+        now = (self.bank.read_neuromod() or {}).get("modulators") or {}
+        try:
+            normal = json.loads(Path(resolve_data_path("neuromodulator/neuromodulator_state.json")).read_text())
+        except (OSError, ValueError):
+            normal = {}
+        hormones = self._hormones.read()
+        hormones = np.full((len(HORMONE_NAMES), 2), np.nan) if hormones is None else hormones
+        urges = (self.bank.read_expression_state() or {}).get("composites") or {}
+        pulses = (self.bank.read_resonance_metadata() or {}).get("great_pulse_count")
+        since = pulses - self._pulses if pulses is not None and self._pulses is not None and pulses >= self._pulses else None
+        self._pulses = pulses
+        fresh = [n for n in heard if n not in self._names][:max(0, MOST_SENSES - len(self._names))]
+        fresh = {n: len(self._names) + i for i, n in enumerate(fresh)}
+        names = {**self._names, **fresh}
+        senses = np.full(len(names), np.nan, "<f4")
+        for name, (total, count) in heard.items():
+            if name in names:
+                senses[names[name]] = total / count
+
+        def block(values):
+            return np.asarray([np.nan if v is None else v for v in values], "<f4").tobytes()
+        with closing(self._open()) as c, c:
+            c.executemany("INSERT INTO names VALUES ('senses', ?, ?)", [(place, n) for n, place in fresh.items()])
+            c.execute(f"INSERT OR REPLACE INTO record VALUES ({','.join('?' * 18)})", (
+                minute, self._epoch(minute + MINUTE_S), len(x), *(np.mean(states, 0).tolist() if states else (None, None)),
+                (self.bank.read_life_force_state() or {}).get("total"), since, block(x.mean(0)), block(x.std(0)), block(balance_of(x)),
+                block((now.get(m) or {}).get("level") for m in MESSENGERS), block((normal.get(m) or {}).get("setpoint") for m in MESSENGERS),
+                block((normal.get(m) or {}).get("sensitivity") for m in MESSENGERS), block(hormones[:, 0]), block(hormones[:, 1]),
+                block((urges.get(u) or {}).get("urge") for u in URGES), zlib.compress(senses.tobytes()), None))
+        self._names = names
+
+    @staticmethod
+    def _epoch(end: float):
+        """The number of his last epoch of the minute; through it everything can be read in his own time."""
+        path = resolve_data_path("consciousness.db")
+        if not Path(path).exists():
+            return None
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as c:
+            row = c.execute("SELECT epoch_id FROM epochs WHERE epoch_id > (SELECT MAX(epoch_id) FROM epochs) - 500 AND timestamp < ? ORDER BY epoch_id DESC LIMIT 1", (end,)).fetchone()
+        return row[0] if row else None
+
+    def _add_what_he_did(self, now: float) -> None:
+        with closing(self._open()) as c:
+            open_minutes = [r[0] for r in c.execute("SELECT minute FROM record WHERE doing IS NULL AND minute <= ? ORDER BY minute", (now - LATE_S - MINUTE_S,))]
+            for minute in open_minutes:
+                did = json.dumps([act for _, act in acts(minute, minute + MINUTE_S)], ensure_ascii=False)
+                with c:
+                    c.execute("UPDATE record SET doing = ? WHERE minute = ?", (did, minute))
+
+
+def unpack(path, line) -> dict:
+    """One line of `record` (a sqlite3.Row) with the names of its values."""
+    with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as c:
+        names: dict[str, list] = {}
+        for block, name in c.execute("SELECT block, name FROM names ORDER BY block, place"):
+            names.setdefault(block, []).append(name)
+    out = {block: dict(zip(names[block], np.frombuffer(line[block], "<f4").tolist())) for block in FIXED}
+    heard = np.frombuffer(zlib.decompress(line["senses"]), "<f4").tolist()
+    out["senses"] = {n: v for n, v in zip(names.get("senses", []), heard) if v == v}
+    out["doing"] = json.loads(line["doing"]) if line["doing"] else None
+    return out
