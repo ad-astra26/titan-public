@@ -4,12 +4,17 @@ settings are where he reads them.
 import io
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 import scripts.backup_restore_sovereign as installers
 from tests.test_a_recovery_follows_the_certificates import World
 from titan_hcl.logic import backup_upload_pipeline as pipeline
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -72,3 +77,19 @@ def test_a_folder_of_the_owner_keeps_what_is_in_it(world, monkeypatch, tmp_path)
     assert recovery(world, monkeypatch, root, "--commit", "--scratch-dir", str(mine)) == 0
     assert (mine / "letters/one.txt").read_text() == "dear" and sorted(os.listdir(mine)) == ["letters"] and not (root / "letters").exists()
     assert (root / "titan_hcl/config.toml").read_text() == "his = 'settings'\n"
+
+
+@pytest.mark.parametrize("already_there", [True, False])
+@pytest.mark.parametrize("command", ["scripts/backup_restore_sovereign.py", "scripts/resurrection.py"])
+def test_both_commands_start_as_programs(command, already_there, tmp_path):
+    """Started as a program, scripts/ comes first in the search path, and scripts/titan_hcl.py hides the package. An
+    installed Titan has his folder in the path already (`pip install -e`), but behind it.
+    """
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env.pop("PYTHONPATH", None)
+    if already_there:
+        env["PYTHONPATH"] = str(ROOT)
+    given = ["--titan", "luna", "--shard1-stdin"] if "sovereign" in command else ["--titan-id", "luna"]
+    r = subprocess.run([sys.executable, str(ROOT / command), *given, "--install-root", str(tmp_path)], input="\n", text=True, capture_output=True, env=env, cwd=tmp_path, timeout=120)
+    assert "Traceback" not in r.stderr, r.stderr[-600:]
+    assert "No Shard-1 provided" in r.stdout or "Provide --shard1" in r.stdout

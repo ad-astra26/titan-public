@@ -12,8 +12,7 @@ from typing import Optional
 # to the package, not scripts/titan_hcl.py (the agent entry). scripts/ is added
 # (appended, never ahead of root) only in main() for `import resurrection`.
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
+sys.path.insert(0, _REPO_ROOT)      # always: it can be there already, but behind scripts/
 
 from titan_hcl.logic.restore_worker import (  # noqa: E402
     PROTOCOL_BANNER,
