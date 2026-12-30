@@ -13,31 +13,6 @@ pytestmark = pytest.mark.usefixtures("titan_data_dir")
 
 
 
-class TestAudioPerception:
-    def test_record_and_count_recent(self):
-        from titan_hcl.logic.inner_perception import AudioPerception
-        ap = AudioPerception()
-        ap.record_create()
-        ap.record_create()
-        assert ap.get_state()["creates_recent"] == 2
-
-    def test_old_creates_excluded_from_window(self):
-        from titan_hcl.logic.inner_perception import AudioPerception
-        ap = AudioPerception()
-        ap.record_create(ts=time.time() - 7200)  # 2h ago
-        ap.record_create()
-        assert ap.get_state(window_s=3600)["creates_recent"] == 1
-
-
-class TestVisualPerception:
-    def test_record_and_count(self):
-        from titan_hcl.logic.inner_perception import VisualPerception
-        vp = VisualPerception()
-        for _ in range(3):
-            vp.record_create()
-        assert vp.get_state()["creates_recent"] == 3
-
-
 class TestAmbientChangeMonitor:
     def test_cold_start_returns_zero(self):
         from titan_hcl.logic.inner_perception import AmbientChangeMonitor
@@ -69,8 +44,8 @@ class TestInnerPerceptionStateNotifyCreate:
         s.notify_create("art")
         s.notify_create("text")  # no perception, but updates last_create_ts
         stats = s.get_stats()
-        assert stats["audio_state"]["creates_recent"] == 2  # audio + music
-        assert stats["visual_state"]["creates_recent"] == 1  # art
+        assert stats["audio_state"]["felt_share"] > 0.5  # audio + music
+        assert stats["visual_state"]["felt_share"] > 0.5  # art
         assert stats["last_create_ts"] > 0
 
     def test_text_only_updates_last_create_ts(self):
@@ -78,8 +53,8 @@ class TestInnerPerceptionStateNotifyCreate:
         s = InnerPerceptionState(lambda: (0.5, 0.5))
         s.notify_create("text")
         stats = s.get_stats()
-        assert stats["audio_state"]["creates_recent"] == 0
-        assert stats["visual_state"]["creates_recent"] == 0
+        assert stats["audio_state"]["felt_share"] == 0
+        assert stats["visual_state"]["felt_share"] == 0
         assert stats["last_create_ts"] > 0
 
 
@@ -90,29 +65,29 @@ class TestInnerPerceptionStateNotifyCreate:
 class TestMindTensorPhase2Formulas:
     """Pin inner_mind[5,7,9] formulas."""
 
-    def test_inner_hearing_full_creates_no_ambient(self):
+    def test_inner_hearing_full_of_his_own_no_ambient(self):
         from titan_hcl.logic.mind_tensor import collect_mind_15d
         v = collect_mind_15d(
             current_5d=[0.5] * 5,
-            audio_state={"creates_recent": 5, "ambient": 0.0},
+            audio_state={"felt_share": 1.0, "ambient": 0.0},
         )
-        # 0.5*min(1, 5/5) + 0.5*0.0 = 0.5
+        # 0.5*1.0 + 0.5*0.0 = 0.5
         assert abs(v[5] - 0.5) < 1e-9
 
-    def test_inner_hearing_zero_creates_high_ambient(self):
+    def test_inner_hearing_nothing_of_his_own_high_ambient(self):
         from titan_hcl.logic.mind_tensor import collect_mind_15d
         v = collect_mind_15d(
             current_5d=[0.5] * 5,
-            audio_state={"creates_recent": 0, "ambient": 0.8},
+            audio_state={"felt_share": 0.0, "ambient": 0.8},
         )
         # 0.5*0 + 0.5*0.8 = 0.4
         assert abs(v[5] - 0.4) < 1e-9
 
-    def test_inner_sight_5_creates_05_ambient(self):
+    def test_inner_sight_full_of_his_own_05_ambient(self):
         from titan_hcl.logic.mind_tensor import collect_mind_15d
         v = collect_mind_15d(
             current_5d=[0.5] * 5,
-            visual_state={"creates_recent": 5, "ambient": 0.5},
+            visual_state={"felt_share": 1.0, "ambient": 0.5},
         )
         # 0.5*1.0 + 0.5*0.5 = 0.75
         assert abs(v[7] - 0.75) < 1e-9

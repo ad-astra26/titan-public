@@ -28,8 +28,9 @@ def he(home):  # noqa: F811
     registry.register(ArtGenerateHelper(output_dir=str(home / "data/studio_exports")))
     main = types.SimpleNamespace(_shm_reader_bank=ShmReaderBank(), _agency=AgencyModule(registry=registry), _agency_assessment=None, bus=_Bus(),
                                  _proxies={}, _inner_memory=InnerMemoryStore(str(home / "data/inner_memory.db")),
-                                 _expression_translator=None, _feedback_router=None, _observatory_db=None, _interface_advisor_reader=None)
+                                 _expression_translator=None, _feedback_router=None, _observatory_db=None, _interface_advisor_reader=None, _inner_perception=None)
     main._write_down_work = types.MethodType(TitanHCL._write_down_work, main)
+    main._his_memory_of_works = types.MethodType(TitanHCL._his_memory_of_works, main)
     _feels(home, 0.2, 0.3, 0.4)
     return main
 

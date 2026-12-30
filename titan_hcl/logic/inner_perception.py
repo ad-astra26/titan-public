@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import math
+import statistics
 import threading
 import time
 from collections import deque
@@ -10,7 +11,10 @@ from typing import Optional
 
 logger = logging.getLogger(__name__)
 
-_CREATES_WINDOW_S = 3600.0
+_USUAL_GAP_FROM_S = 3 * 86400.0    # his usual gap: from the works of three days
+_USUAL_TRACE_FROM_S = 86400.0      # his usual trace: its mean over one day
+_FIRST_GAP_S = 1800.0              # as long as he has made too few works to have a usual gap
+_FEW = 6
 
 # AmbientChangeMonitor window: 60 samples × 1Hz tick = 60s rolling window
 # per inner_smell ("rolling stddev... over 60s").
@@ -18,50 +22,34 @@ _AMBIENT_SAMPLES = 60
 _AMBIENT_TICK_S = 1.0
 
 
-class _CreateTracker:
-    """Rolling timestamp deque + count-in-window helper."""
+class _FeltWorks:
+    """His works of one kind, and how strongly he feels them now."""
 
-    __slots__ = ("_timestamps", "_max_keep", "_lock")
-
-    def __init__(self, max_keep: int = 200):
-        self._timestamps: deque[float] = deque(maxlen=max_keep)
-        self._max_keep = max_keep
+    def __init__(self, made_before=()):
+        self._made: deque[float] = deque(sorted(float(t) for t in made_before))
         self._lock = threading.Lock()
 
-    def record(self, ts: Optional[float] = None) -> None:
+    def made(self, ts: Optional[float] = None) -> None:
         with self._lock:
-            self._timestamps.append(time.time() if ts is None else ts)
+            self._made.append(time.time() if ts is None else float(ts))
 
-    def count_in_last(self, window_s: float = _CREATES_WINDOW_S) -> int:
-        cutoff = time.time() - window_s
+    def felt_share(self, now: Optional[float] = None) -> float:
+        now = time.time() if now is None else now
         with self._lock:
-            return sum(1 for t in self._timestamps if t >= cutoff)
-
-
-class AudioPerception:
-    """Audio/music create tracker for inner_mind[5] inner_hearing."""
-
-    def __init__(self):
-        self._tracker = _CreateTracker()
-
-    def record_create(self, ts: Optional[float] = None) -> None:
-        self._tracker.record(ts)
-
-    def get_state(self, window_s: float = _CREATES_WINDOW_S) -> dict:
-        return {"creates_recent": self._tracker.count_in_last(window_s)}
-
-
-class VisualPerception:
-    """Art-create tracker for inner_mind[7] inner_sight."""
-
-    def __init__(self):
-        self._tracker = _CreateTracker()
-
-    def record_create(self, ts: Optional[float] = None) -> None:
-        self._tracker.record(ts)
-
-    def get_state(self, window_s: float = _CREATES_WINDOW_S) -> dict:
-        return {"creates_recent": self._tracker.count_in_last(window_s)}
+            while self._made and self._made[0] < now - _USUAL_GAP_FROM_S:
+                self._made.popleft()
+            made = [t for t in self._made if t <= now]
+        if not made:
+            return 0.0
+        gaps = sorted(b - a for a, b in zip(made, made[1:]))
+        fades = statistics.median(gaps) if len(made) >= _FEW else 0.0
+        fades = fades or _FIRST_GAP_S
+        trace = sum(math.exp((t - now) / fades) for t in made)
+        # The mean of the same trace over the last day, work by work (the integral of its fading).
+        day = now - _USUAL_TRACE_FROM_S
+        usual = sum(math.exp(min(0.0, t - day) / fades) - math.exp((t - now) / fades)
+                    for t in made) * fades / _USUAL_TRACE_FROM_S
+        return trace / (trace + usual) if trace > 0.0 else 0.0
 
 
 class AmbientChangeMonitor:
@@ -110,13 +98,19 @@ class AmbientChangeMonitor:
 
 
 class InnerPerceptionState:
-    """Aggregates AudioPerception + VisualPerception + AmbientChangeMonitor plus _last_create_ts. One owner per
-    plugin instance.
-    """
+    """What he feels of his own works, and how his surroundings change. One owner, the main program."""
 
-    def __init__(self, ambient_sampler):
-        self.audio = AudioPerception()
-        self.visual = VisualPerception()
+    def __init__(self, ambient_sampler, his_works=None):
+        def before(kind: str) -> list:
+            if his_works is None:
+                return []
+            try:
+                return his_works(kind, time.time() - _USUAL_GAP_FROM_S)
+            except Exception as e:  # noqa: BLE001 — he then feels only what he makes from now on
+                logger.warning("[InnerPerception] his works (%s) could not be read back: %s", kind, e)
+                return []
+        self.sounds = _FeltWorks(before("audio"))
+        self.pictures = _FeltWorks(before("art"))
         self.ambient = AmbientChangeMonitor(ambient_sampler)
         self._last_create_ts: float = 0.0
 
@@ -127,20 +121,22 @@ class InnerPerceptionState:
         self.ambient.stop()
 
     def notify_create(self, type_: str, ts: Optional[float] = None) -> None:
-        """Hook called from every observatory_db.record_expressive site."""
+        """He has finished something: a picture ("art"), a sound ("audio", "music"), or anything else."""
         now = time.time() if ts is None else ts
         self._last_create_ts = now
         t = (type_ or "").lower()
         if t in ("audio", "music"):
-            self.audio.record_create(now)
+            self.sounds.made(now)
         elif t == "art":
-            self.visual.record_create(now)
+            self.pictures.made(now)
 
     def get_stats(self) -> dict:
-        """Plugin-side snapshot consumed by mind_worker via OUTER_SOURCES_SNAPSHOT."""
+        """What mind_worker reads (through inner_perception_state.bin): `felt_share` 0 to 1 for sounds and for pictures,
+        `ambient_change`, and when he last made anything.
+        """
         return {
-            "audio_state": self.audio.get_state(),
-            "visual_state": self.visual.get_state(),
+            "audio_state": {"felt_share": self.sounds.felt_share()},
+            "visual_state": {"felt_share": self.pictures.felt_share()},
             "ambient_change": self.ambient.get_value(),
             "last_create_ts": self._last_create_ts,
         }

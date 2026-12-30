@@ -436,15 +436,6 @@ class ObservatoryDB:
             (ts, type_, title, content, media_path, media_hash, meta_json),
             table="expressive_archive",
         )
-        hook = getattr(self, "_on_expressive_create_hook", None)
-        if hook is not None:
-            try:
-                hook(type_, ts)
-            except Exception as _swallowed:
-                swallow_warn(
-                    "[observatory_db] event hook raised — the hook's side effect did not happen",
-                    _swallowed, key="observatory_db.event_hook", throttle=100)
-
     def get_expressive_archive(
         self, type_: str = None, limit: int = 20, offset: int = 0,
     ) -> list[dict]:

@@ -653,6 +653,16 @@ def _sense_hearing_ambient(session_db: str) -> float:
         return 0.5
 
 
+def _hearing_and_sight(perceived: dict, data_dir: str | None, session_db: str | None) -> tuple[dict, dict]:
+    """The two states behind inner hearing and inner sight: how strongly he feels his own works lately
+    (`logic/inner_perception.py`), and what he hears and sees around him.
+    """
+    def one(state: str, around: float) -> dict:
+        return {"felt_share": float((perceived.get(state) or {}).get("felt_share", 0.0)), "ambient": around}
+    return (one("audio_state", _sense_hearing_ambient(session_db) if session_db else 0.5),
+            one("visual_state", _sense_vision_ambient(data_dir) if data_dir else 0.5))
+
+
 def _sense_taste(social_graph) -> float:
     """Taste: social interaction quality from SocialGraph."""
     if social_graph:
@@ -787,18 +797,7 @@ def _publish_mind_state(send_queue, name: str, tensor: list,
         hormones = hormone_levels if hormone_levels else cache.get("hormone_levels")
 
         ip_stats = cache.get("inner_perception_stats") or {}
-        audio_state = {
-            "creates_recent": int(
-                (ip_stats.get("audio_state") or {}).get("creates_recent", 0)),
-            "ambient": (
-                _sense_hearing_ambient(session_db) if session_db else 0.5),
-        }
-        visual_state = {
-            "creates_recent": int(
-                (ip_stats.get("visual_state") or {}).get("creates_recent", 0)),
-            "ambient": (
-                _sense_vision_ambient(data_dir) if data_dir else 0.5),
-        }
+        audio_state, visual_state = _hearing_and_sight(ip_stats, data_dir, session_db)
         ambient_change = float(ip_stats.get("ambient_change", 0.0) or 0.0)
 
         mind_15d = collect_mind_15d(
@@ -984,18 +983,7 @@ def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
             ip_stats = pc.get("inner_perception_stats") or {}
             soc_perc = pc.get("social_perception_stats") or {}
             assess = pc.get("assessment_stats") or {}
-            _audio_state = {
-                "creates_recent": int(
-                    (ip_stats.get("audio_state") or {}).get("creates_recent", 0)),
-                "ambient": (
-                    _sense_hearing_ambient(session_db) if session_db else 0.5),
-            }
-            _visual_state = {
-                "creates_recent": int(
-                    (ip_stats.get("visual_state") or {}).get("creates_recent", 0)),
-                "ambient": (
-                    _sense_vision_ambient(data_dir) if data_dir else 0.5),
-            }
+            _audio_state, _visual_state = _hearing_and_sight(ip_stats, data_dir, session_db)
             tensor_15d = collect_mind_15d(
                 current_5d=tensor_5d,
                 audio_state=_audio_state,
@@ -1043,22 +1031,7 @@ def _start_fast_path(mood_engine, social_graph, media_state, data_dir,
                 ip_stats = pc.get("inner_perception_stats") or {}
                 soc_perc = pc.get("social_perception_stats") or {}
                 assess = pc.get("assessment_stats") or {}
-                audio_state = {
-                    "creates_recent": int(
-                        (ip_stats.get("audio_state") or {}).get(
-                            "creates_recent", 0)),
-                    "ambient": (
-                        _sense_hearing_ambient(session_db)
-                        if session_db else 0.5),
-                }
-                visual_state = {
-                    "creates_recent": int(
-                        (ip_stats.get("visual_state") or {}).get(
-                            "creates_recent", 0)),
-                    "ambient": (
-                        _sense_vision_ambient(data_dir)
-                        if data_dir else 0.5),
-                }
+                audio_state, visual_state = _hearing_and_sight(ip_stats, data_dir, session_db)
                 payload = {
                     "thinking_5d": [float(v) for v in tensor_5d[:5]],
                     "audio_state": audio_state,

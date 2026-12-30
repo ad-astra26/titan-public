@@ -297,9 +297,9 @@ class TestPhase25ATensorWiring:
         from titan_hcl.logic.mind_tensor import collect_mind_15d
         result = collect_mind_15d(
             current_5d=[0.5, 0.5, 0.5, 0.5, 0.5],
-            audio_state={"creates_recent": 2, "ambient": 0.3},
+            audio_state={"felt_share": 0.4, "ambient": 0.3},
             interaction_quality=0.7,
-            visual_state={"creates_recent": 1, "ambient": 0.4},
+            visual_state={"felt_share": 0.2, "ambient": 0.4},
             assessment_quality=0.6,
             ambient_change=0.2,
             hormone_levels={"IMPULSE": 0.5, "EMPATHY": 0.4, "CREATIVITY": 0.3,

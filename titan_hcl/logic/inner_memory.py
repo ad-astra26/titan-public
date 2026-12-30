@@ -541,6 +541,14 @@ class InnerMemoryStore:
                     (limit,))
             return [dict(row) for row in c.fetchall()]
 
+    def when_he_made(self, work_type: str, since: float) -> list[float]:
+        """The times of his works of one kind, oldest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT timestamp FROM creative_works WHERE work_type = ? AND timestamp >= ? "
+                "ORDER BY timestamp", (work_type, since)).fetchall()
+        return [float(row[0]) for row in rows]
+
     # ── Vocabulary API (Language Learning) ────────────────────────────
 
     def store_word(

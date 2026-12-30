@@ -595,13 +595,13 @@ pub fn project_inner_mind_15d(
     mind[..5].copy_from_slice(&thinking_5d);
 
     // ── FEELING (5..9) ──
-    // [5] inner_hearing — 0.5*min(1, audio.creates/5) + 0.5*audio.ambient;
+    // [5] inner_hearing — 0.5*(how strongly he feels his own sounds) + 0.5*audio.ambient;
     //     fallback 0.4 when audio_state absent entirely (matches Python).
     mind[5] = match audio_state.as_ref() {
         Some(a) => {
-            let creates = field_or_default(Some(a), "creates_recent", 0.0);
+            let felt = field_or_default(Some(a), "felt_share", 0.0);
             let ambient = field_or_default(Some(a), "ambient", 0.5);
-            safe_clamp(0.5 * (creates / 5.0).min(1.0) + 0.5 * ambient) as f32
+            safe_clamp(0.5 * felt + 0.5 * ambient) as f32
         }
         None => 0.4,
     };
@@ -610,9 +610,9 @@ pub fn project_inner_mind_15d(
     // [7] inner_sight — same shape as [5] but visual.
     mind[7] = match visual_state.as_ref() {
         Some(v) => {
-            let creates = field_or_default(Some(v), "creates_recent", 0.0);
+            let felt = field_or_default(Some(v), "felt_share", 0.0);
             let ambient = field_or_default(Some(v), "ambient", 0.5);
-            safe_clamp(0.5 * (creates / 5.0).min(1.0) + 0.5 * ambient) as f32
+            safe_clamp(0.5 * felt + 0.5 * ambient) as f32
         }
         None => 0.4,
     };
@@ -961,11 +961,11 @@ mod tests {
 
     #[test]
     fn project_inner_mind_15d_audio_state_drives_inner_hearing() {
-        // creates_recent=3, ambient=0.6 → 0.5*min(1,3/5) + 0.5*0.6 = 0.3 + 0.3 = 0.6
+        // felt_share=0.6, ambient=0.6 → 0.5*0.6 + 0.5*0.6 = 0.3 + 0.3 = 0.6
         let audio = rmpv::Value::Map(vec![
             (
-                rmpv::Value::String("creates_recent".into()),
-                rmpv::Value::F64(3.0),
+                rmpv::Value::String("felt_share".into()),
+                rmpv::Value::F64(0.6),
             ),
             (rmpv::Value::String("ambient".into()), rmpv::Value::F64(0.6)),
         ]);
@@ -984,32 +984,11 @@ mod tests {
     }
 
     #[test]
-    fn project_inner_mind_15d_audio_creates_saturates_at_5() {
-        // creates_recent=10, ambient=0.0 → 0.5*min(1,10/5) + 0.5*0.0 = 0.5 (saturated)
-        let audio = rmpv::Value::Map(vec![
-            (
-                rmpv::Value::String("creates_recent".into()),
-                rmpv::Value::F64(10.0),
-            ),
-            (rmpv::Value::String("ambient".into()), rmpv::Value::F64(0.0)),
-        ]);
-        let payload = encode_msgpack_map(vec![
-            (
-                "thinking_5d",
-                rmpv::Value::Array(vec![rmpv::Value::F32(0.5); 5]),
-            ),
-            ("audio_state", audio),
-        ]);
-        let out = project_inner_mind_15d(&payload, [0.0; MIND_DIMS]).unwrap();
-        assert!((out[5] - 0.5).abs() < 1e-5, "inner_hearing={}", out[5]);
-    }
-
-    #[test]
     fn project_inner_mind_15d_visual_state_drives_inner_sight() {
         let visual = rmpv::Value::Map(vec![
             (
-                rmpv::Value::String("creates_recent".into()),
-                rmpv::Value::F64(2.0),
+                rmpv::Value::String("felt_share".into()),
+                rmpv::Value::F64(0.4),
             ),
             (rmpv::Value::String("ambient".into()), rmpv::Value::F64(0.8)),
         ]);
@@ -1021,7 +1000,7 @@ mod tests {
             ("visual_state", visual),
         ]);
         let out = project_inner_mind_15d(&payload, [0.0; MIND_DIMS]).unwrap();
-        // 0.5*min(1, 2/5) + 0.5*0.8 = 0.2 + 0.4 = 0.6
+        // 0.5*0.4 + 0.5*0.8 = 0.2 + 0.4 = 0.6
         assert!((out[7] - 0.6).abs() < 1e-5, "inner_sight={}", out[7]);
     }
 

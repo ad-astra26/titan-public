@@ -38,15 +38,14 @@ def collect_mind_15d(
     # ── FEELING (5D) — subtle sense dimensions ──
     feeling = [0.5] * 5
 
-    # [5] Inner hearing —: 0.5*min(1,audio_creates_recent/5) + 0.5*sense_hearing_ambient
+    # [5] Inner hearing —: 0.5*felt share of his own sounds + 0.5*sense_hearing_ambient
     if audio_state:
         # NB: don't use `... or 0.5` — 0.0 is falsy in Python and would
         # mask a true zero-ambient signal. Explicit None check.
-        _creates = audio_state.get("creates_recent", 0)
-        creates = float(_creates if _creates is not None else 0)
+        felt = float(audio_state.get("felt_share") or 0.0)
         _ambient = audio_state.get("ambient", 0.5)
         ambient = float(_ambient if _ambient is not None else 0.5)
-        feeling[0] = _clamp(0.5 * min(1.0, creates / 5.0) + 0.5 * ambient)
+        feeling[0] = _clamp(0.5 * felt + 0.5 * ambient)
     else:
         # No state provided: pure ambient baseline used (mid-range).
         feeling[0] = 0.4
@@ -54,13 +53,12 @@ def collect_mind_15d(
     # [6] Inner touch — interaction responsiveness
     feeling[1] = _clamp(interaction_quality)
 
-    # [7] Inner sight —: 0.5*min(1,art_creates_recent/5) + 0.5*sense_vision_ambient
+    # [7] Inner sight —: 0.5*felt share of his own pictures + 0.5*sense_vision_ambient
     if visual_state:
-        _creates = visual_state.get("creates_recent", 0)
-        creates = float(_creates if _creates is not None else 0)
+        felt = float(visual_state.get("felt_share") or 0.0)
         _ambient = visual_state.get("ambient", 0.5)
         ambient = float(_ambient if _ambient is not None else 0.5)
-        feeling[2] = _clamp(0.5 * min(1.0, creates / 5.0) + 0.5 * ambient)
+        feeling[2] = _clamp(0.5 * felt + 0.5 * ambient)
     else:
         feeling[2] = 0.4
 

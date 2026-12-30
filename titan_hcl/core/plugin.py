@@ -996,9 +996,6 @@ class TitanHCL:
                                 "score": result.get("score", 0.0),
                             },
                         )
-                        # Inner perception fan-out happens via observatory_db
-                        # hook (utils/observatory_db.record_expressive). One
-                        # hook on the canonical write site covers all callers.
                 elif helper_name == "infra_inspect":
                     mem.record_event("inspect", program="VIGILANCE")
                 elif helper_name == "kin_sense":
@@ -1016,6 +1013,26 @@ class TitanHCL:
         except Exception as e:
             logger.warning("[TitanHCL] Expression feedback error: %s", e)
 
+    def _his_memory_of_works(self):
+        if not hasattr(self, "_inner_memory"):
+            from titan_hcl.logic.inner_memory import InnerMemoryStore
+            self._inner_memory = InnerMemoryStore("./data/inner_memory.db")
+        return self._inner_memory
+
+    def _start_inner_perception(self) -> None:
+        """From here on he feels what he makes, beginning with the works of his last days."""
+        try:
+            from titan_hcl.logic.inner_perception import InnerPerceptionState
+            from titan_hcl.utils import system_sensor
+            self._inner_perception = InnerPerceptionState(
+                lambda: (system_sensor.get_cpu_thermal(), system_sensor.get_circadian_phase()),   # each 0 to 1
+                his_works=lambda kind, since: self._his_memory_of_works().when_he_made(kind, since))
+            self._inner_perception.start()
+            logger.info("[TitanHCL] InnerPerceptionState started: %s", self._inner_perception.get_stats())
+        except Exception as e:
+            logger.warning("[TitanHCL] InnerPerceptionState start failed: %s", e, exc_info=True)
+            self._inner_perception = None
+
     def _write_down_work(self, result: dict) -> None:
         """A picture or a sound he made, into his memory: the file, the drive, how strong the wish was, and what he felt
         when he made it. Without this he cannot learn what an act does to him.
@@ -1023,11 +1040,10 @@ class TitanHCL:
         kind = {"art_generate": "art", "audio_generate": "audio"}.get(result.get("helper"))
         if not kind or not result.get("success"):
             return
+        if self._inner_perception is not None:
+            self._inner_perception.notify_create(kind)                                 # he hears or sees it
         try:
-            if not hasattr(self, "_inner_memory"):
-                from titan_hcl.logic.inner_memory import InnerMemoryStore
-                self._inner_memory = InnerMemoryStore("./data/inner_memory.db")
-            self._inner_memory.record_creative_work(
+            self._his_memory_of_works().record_creative_work(
                 work_type=kind, file_path=result.get("work", ""), triggering_program=result.get("drive", ""), posture=result.get("posture", ""),
                 assessment_score=(result.get("assessment") or {}).get("score"),       # None: nobody gave it a mark
                 hormone_level=result.get("urge", 0.0), trinity_snapshot=result.get("trinity_before"))
@@ -1195,31 +1211,7 @@ class TitanHCL:
         self._observatory_db = get_observatory_db()
         self.event_bus.attach_db(self._observatory_db)
 
-        try:
-            from titan_hcl.logic.inner_perception import InnerPerceptionState
-            from titan_hcl.utils import system_sensor as _sys_sensor
-
-            def _ambient_sampler():
-                # Both producers already exist on system_sensor (utils/system_sensor.py).
-                # cpu_thermal ∈ [0,1], circadian_phase ∈ [0,1]; sum ∈ [0,2].
-                return (
-                    _sys_sensor.get_cpu_thermal(),
-                    _sys_sensor.get_circadian_phase(),
-                )
-
-            self._inner_perception = InnerPerceptionState(_ambient_sampler)
-            self._inner_perception.start()
-            try:
-                self._observatory_db._on_expressive_create_hook = (
-                    self._inner_perception.notify_create)
-            except Exception:
-                pass
-            logger.info("[TitanHCL] InnerPerceptionState started "
-                        "(ambient=1Hz; audio/visual via obs_db hook)")
-        except Exception as _ip_err:
-            logger.warning("[TitanHCL] InnerPerceptionState start failed: %s",
-                           _ip_err, exc_info=True)
-            self._inner_perception = None
+        self._start_inner_perception()
 
         try:
             from titan_hcl.logic.outer_spirit_history import OuterSpiritHistory
