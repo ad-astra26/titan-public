@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import os
-import queue as _queue_mod
 import signal
 import threading
 import time
@@ -80,6 +79,7 @@ BOOT_PACING_SWAP_FLOOR_MB = 3072.0 # swap_used above this → box is thrashing �
 BOOT_PACING_CAP_FLOOR = 2          # never drop in-flight below this (keeps progress)
 BOOT_PACING_STAGGER_MAX_S = 4.0    # hard ceiling on the adaptive stagger
 MODULE_STOP_LIMIT_S = 15.0      # a module that has not ended (and saved) this long after its signal is killed
+MODULE_LOAD_LIMIT_S = 60.0      # a new process that has not loaded its code by then is sent away; the old one stays
 REENABLE_COOLDOWN_S = 180.0    # 3min (was 600) auto-re-enable cooldown
 MIN_CPU_DELTA_FOR_ALIVE = 1.0   # seconds of CPU time per heartbeat window proves liveness
 MAX_STARVED_CYCLES = 5          # how many consecutive starved-but-alive cycles to tolerate
@@ -336,62 +336,64 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             if name in self._module_recv_queues:
                 del self._module_recv_queues[name]
 
-            import multiprocessing
-            method = info.spec.start_method
-            if method not in ("fork", "spawn"):
-                logger.warning(
-                    "[Guardian] Module '%s' has unknown start_method=%r — "
-                    "falling back to 'fork'", name, method)
-                method = "fork"
-            ctx = multiprocessing.get_context(method)
-            if self.bus.has_socket_broker:
-                info.queue = None
-                info.send_queue = None
-            else:
-                info.queue = ctx.Queue(maxsize=10000)
-                info.send_queue = ctx.Queue(maxsize=10000)
+            proc, info.queue, info.send_queue = self._make_process(info)
+            self._listen(info)
 
-            if info.queue is not None:
-                self._module_recv_queues[name] = info.queue
-                if not self.bus.has_socket_broker:
-                    self.bus._subscribers.setdefault(name, []).append(info.queue)
-            self.bus._modules.add(name)
-            # reply_only modules skip dst="all" broadcasts — they only receive
-            # targeted messages (QUERY dst=name, MODULE_SHUTDOWN, etc.)
-            if info.spec.reply_only:
-                self.bus._reply_only.add(name)
-
-            # Spawn process
             try:
-                proc = ctx.Process(
-                    target=_module_wrapper,
-                    args=(
-                        info.spec.entry_fn,
-                        name,
-                        info.queue,
-                        info.send_queue,
-                        info.spec.config,
-                        info.spec.start_method,
-                        info.spec.broadcast_topics,
-                        info.spec.reply_only,
-                    ),
-                    name=f"titan-{name}",
-                    daemon=True,
-                )
                 run_on_owner(proc.start)
-                info.process = proc
-                info.pid = proc.pid
-                info.state = ModuleState.STARTING
-                info.start_time = time.time()
-                info.last_heartbeat = time.time()
-                logger.info("[Guardian] Started module '%s' (pid=%d)", name, proc.pid)
-                # predictive boot back-pressure.
-                self._maybe_boot_throttle(name, info, proc.pid)
+                self._is_now(info, proc)
                 return True
             except Exception as e:
                 logger.error("[Guardian] Failed to start module '%s': %s", name, e)
                 info.state = ModuleState.CRASHED
                 return False
+
+    def _make_process(self, info: "ModuleInfo", gate=None) -> tuple:
+        """A module's process, made but not started, and its two queues."""
+        import multiprocessing
+        name, method = info.spec.name, info.spec.start_method
+        if method not in ("fork", "spawn"):
+            logger.warning(
+                "[Guardian] Module '%s' has unknown start_method=%r — "
+                "falling back to 'fork'", name, method)
+            method = "fork"
+        ctx = multiprocessing.get_context(method)
+        queue = send_queue = None
+        if not self.bus.has_socket_broker:
+            queue, send_queue = ctx.Queue(maxsize=10000), ctx.Queue(maxsize=10000)
+        proc = ctx.Process(
+            target=_module_wrapper,
+            args=(info.spec.entry_fn, name, queue, send_queue, info.spec.config,
+                  info.spec.start_method, info.spec.broadcast_topics,
+                  info.spec.reply_only,
+                  gate),
+            name=f"titan-{name}",
+            daemon=True,
+        )
+        return proc, queue, send_queue
+
+    def _listen(self, info: "ModuleInfo") -> None:
+        """What is sent to the module's name arrives in its queue (without a broker; with one, the worker subscribes by
+        itself). A reply_only module gets targeted messages only.
+        """
+        name = info.spec.name
+        if info.queue is not None:
+            self._module_recv_queues[name] = info.queue
+            self.bus._subscribers.setdefault(name, []).append(info.queue)
+        self.bus._modules.add(name)
+        if info.spec.reply_only:
+            self.bus._reply_only.add(name)
+
+    def _is_now(self, info: "ModuleInfo", proc) -> None:
+        """From here on this process is the module."""
+        info.process = proc
+        info.pid = proc.pid
+        info.state = ModuleState.STARTING
+        info.start_time = time.time()
+        info.last_heartbeat = time.time()
+        logger.info("[Guardian] Started module '%s' (pid=%d)", info.spec.name, proc.pid)
+        # predictive boot back-pressure.
+        self._maybe_boot_throttle(info.spec.name, info, proc.pid)
 
     def _maybe_boot_throttle(self, name: str, info: "ModuleInfo", pid: int) -> None:
         """at spawn, predict whether this (heavy) module can boot without starving the box; if not, throttle it via
@@ -512,7 +514,7 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         info.adopted = False
         info.adopt_ts = 0.0
 
-    def stop(self, name: str, reason: str = "requested") -> None:
+    def stop(self, name: str, reason: str = "requested", swap_id: str | None = None) -> None:
         """Ask one module to end and wait until it has ended; by force after ``MODULE_STOP_LIMIT_S``."""
         with self._module_lock:
             info = self._modules.get(name)
@@ -571,7 +573,8 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             logger.info("[Guardian] Stopping module '%s' (reason: %s)", name, reason)
 
             self.bus.publish(make_msg(MODULE_SHUTDOWN, "guardian", name, {
-                "reason": reason, "target_pid": info.process.pid}))
+                "reason": reason, "target_pid": info.process.pid,
+                **({"swap_id": swap_id} if swap_id else {})}))
 
             # The signal is what ends it; the save runs in its `finally`.
             try:
@@ -638,10 +641,13 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         return self._restart_executor.submit(_run)
 
     def restart(self, name: str, reason: str = "requested") -> bool:
-        """Stop then start a module, with sliding-window restart limit. Thread-safe via _module_lock."""
+        """Exchange a module for a fresh one, with sliding-window restart limit."""
         with self._module_lock:
             info = self._modules.get(name)
             if not info:
+                return False
+            if info.reload_in_flight:
+                logger.info("[Guardian] restart('%s', reason=%s) skipped — it is being exchanged already", name, reason)
                 return False
 
             now = time.time()
@@ -770,25 +776,30 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                 return False
 
             info.reload_in_flight = True
-            try:
-                self.stop(name, reason=f"restart:{reason}")
-                info.restart_timestamps.append(now)
-                info.restart_count += 1
-                info.last_restart = now
-                ok = self.start(name)
-            finally:
-                info.reload_in_flight = False
-            if ok:
-                # emit SUPERVISION_CHILD_RESTARTED on success.
-                self.bus.publish(make_msg(
-                    SUPERVISION_CHILD_RESTARTED, "guardian", "kernel", {
-                        "child_name": name,
-                        "supervisor": "guardian_HCL",
-                        "restart_count": info.restart_count,
-                        "reason": sup_reason.value,
-                        "ts": time.time(),
-                    }))
-            return ok
+            info.restart_timestamps.append(now)
+            info.restart_count += 1
+            info.last_restart = now
+        try:
+            if info.process is not None and info.process.is_alive():
+                stays = self._exchange(info, reason=f"restart:{reason}", limit_s=MODULE_LOAD_LIMIT_S)
+                ok = stays is None
+            else:
+                with self._module_lock:
+                    self.stop(name, reason=f"restart:{reason}")
+                    ok = self.start(name)
+        finally:
+            info.reload_in_flight = False
+        if ok:
+            # emit SUPERVISION_CHILD_RESTARTED on success.
+            self.bus.publish(make_msg(
+                SUPERVISION_CHILD_RESTARTED, "guardian", "kernel", {
+                    "child_name": name,
+                    "supervisor": "guardian_HCL",
+                    "restart_count": info.restart_count,
+                    "reason": sup_reason.value,
+                    "ts": time.time(),
+                }))
+        return ok
 
     def restart_module(self, name: str, reason: str = "requested",
                        start_method: str | None = None) -> dict:
@@ -1790,13 +1801,6 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                 "[Guardian] BUS_WORKER_ADOPT_REQUEST malformed: %r", payload,
             )
             return
-        rs = self._reloads_in_flight.get(worker_name)
-        if rs is not None:
-            try:
-                rs.adoption_q.put_nowait(msg)
-            except _queue_mod.Full:
-                pass
-            return
         ok = self.adopt_worker(worker_name, worker_pid)
         ack_payload = {
             "name": worker_name,
@@ -2088,10 +2092,22 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         return total
 
 
+def _is_let_in(gate) -> bool:
+    """Say that the code is loaded, then wait. False: whoever started this process has given it up."""
+    try:
+        gate.send("loaded")
+        gate.recv()
+        return True
+    except (EOFError, OSError, KeyboardInterrupt):
+        return False
+    finally:
+        gate.close()
+
+
 def _module_wrapper(entry_fn: Callable, name: str, recv_queue, send_queue,
                     config: dict, start_method: str = "fork",
                     broadcast_topics: Optional[list] = None,
-                    reply_only: bool = False) -> None:
+                    reply_only: bool = False, gate=None) -> None:
     """Wrapper that runs in the child process. Sets up logging, lifecycle protection, bus bootstrap, swap- handler
     bootstrap, then calls the entry function and handles crashes.
     """
@@ -2139,9 +2155,11 @@ def _module_wrapper(entry_fn: Callable, name: str, recv_queue, send_queue,
         name, _wl["pdeathsig_installed"], _wl["watcher_started"], _sig_ok,
     )
 
-    phase_b_reload_swap_id = None
-    if isinstance(config, dict):
-        phase_b_reload_swap_id = config.pop("_phase_b_reload_swap_id", None)
+    # Its code is loaded. When it replaces a living process it waits here, before it has read or opened
+    # anything and before the bus knows it, until that one has saved and ended.
+    if gate is not None and not _is_let_in(gate):
+        logger.info("Module '%s' was not needed; leaving (pid=%d)", name, os.getpid())
+        return
 
     bus_client = None
     try:
@@ -2150,7 +2168,6 @@ def _module_wrapper(entry_fn: Callable, name: str, recv_queue, send_queue,
             name, recv_queue, send_queue,
             topics=broadcast_topics,
             reply_only=reply_only,
-            phase_b_reload_swap_id=phase_b_reload_swap_id,
         )
         if bus_client is not None:
             from titan_hcl.core.worker_swap_handler import (

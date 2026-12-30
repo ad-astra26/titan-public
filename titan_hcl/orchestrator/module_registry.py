@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import os
-import queue as _queue_mod
 import signal
 import threading
 import time
@@ -155,22 +154,7 @@ class ReloadState:
     swap_id: str
     module_name: str
     old_pid: int
-    new_module_path: Optional[str]
     started_ts: float
-    status: str = "spawning"          # spawning → adopted → ready | failed | rolled_back
-    new_process: Optional[Process] = None
-    new_pid: Optional[int] = None
-    new_queue: Optional[AnyQueue] = None
-    new_send_queue: Optional[AnyQueue] = None
-    new_recv_queue_registered: bool = False
-    error: Optional[str] = None
-    failed_step: Optional[str] = None
-    # Inter-thread routing — _process_guardian_messages fills adoption_q so the
-    # orchestrator thread (running on _restart_executor via _reload_module_sync)
-    # doesn't block the bus drain loop.
-    adoption_q: "_queue_mod.Queue" = field(
-        default_factory=lambda: _queue_mod.Queue(maxsize=8)
-    )
 
 
 def _append_meta_cgn_emission_log(msg: dict, payload: dict) -> None:

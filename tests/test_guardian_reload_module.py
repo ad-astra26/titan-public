@@ -77,7 +77,7 @@ def test_reload_in_flight_returns_failed_with_reload_in_flight_reason():
     # Simulate an in-flight reload already registered
     g._reloads_in_flight["fake_worker"] = ReloadState(
         swap_id="existing", module_name="fake_worker",
-        old_pid=99999, new_module_path=None, started_ts=time.time(),
+        old_pid=99999, started_ts=time.time(),
     )
     info.reload_in_flight = True
 
@@ -230,69 +230,11 @@ def test_reload_completion_detects_running_via_shm_slot():
     g.stop_all()
 
 
-def test_adoption_request_routed_to_in_flight_adoption_queue_when_pid_matches():
-    g, info = _make_guardian_with_running_module()
-    rs = ReloadState(
-        swap_id="sw1", module_name="fake_worker",
-        old_pid=99999, new_module_path=None, started_ts=time.time(),
-    )
-    rs.new_pid = 88888
-    g._reloads_in_flight["fake_worker"] = rs
-    info.reload_in_flight = True
-
-    g.bus.publish(make_msg(
-        BUS_WORKER_ADOPT_REQUEST, "fake_worker", "guardian", {
-            "name": "fake_worker", "pid": 88888,
-            "start_method": "spawn", "boot_ts": time.time(),
-        },
-        rid="req-1",
-    ))
-    g._process_guardian_messages()
-
-    msg = rs.adoption_q.get(timeout=1.0)
-    assert msg["type"] == BUS_WORKER_ADOPT_REQUEST
-    assert msg["payload"]["pid"] == 88888
-    g.stop_all()
-
-
-def test_adoption_request_routes_by_name_when_pid_mismatches():
-    """Defensive pid validation now lives in the orchestrator's adoption_q drain loop (step 4 of
-    _reload_module_sync).
+def test_adoption_request_reaches_adopt_worker():
+    """BUS_WORKER_ADOPT_REQUEST falls through to the cross-kernel adopt_worker() path ( shadow-swap behavior,
+    unchanged).
     """
     g, info = _make_guardian_with_running_module()
-    rs = ReloadState(
-        swap_id="sw1", module_name="fake_worker",
-        old_pid=99999, new_module_path=None, started_ts=time.time(),
-    )
-    rs.new_pid = 88888
-    g._reloads_in_flight["fake_worker"] = rs
-
-    # adopt_worker MUST NOT be called when name matches an in-flight reload
-    g.adopt_worker = MagicMock(side_effect=AssertionError("must not run"))
-
-    g.bus.publish(make_msg(
-        BUS_WORKER_ADOPT_REQUEST, "fake_worker", "guardian", {
-            "name": "fake_worker", "pid": 77777,  # pid mismatch — still routed
-            "start_method": "spawn", "boot_ts": time.time(),
-        },
-        rid="req-2",
-    ))
-    g._process_guardian_messages()
-
-    g.adopt_worker.assert_not_called()
-    routed = rs.adoption_q.get(timeout=1.0)
-    assert routed["payload"]["pid"] == 77777, (
-        "frame routed verbatim — orchestrator validates pid on pickup"
-    )
-    g.stop_all()
-
-
-def test_adoption_request_falls_through_when_name_not_in_flight():
-    """When a worker by the same name is NOT in reload-in-flight, BUS_WORKER_ADOPT_REQUEST falls through to the
-    cross-kernel adopt_worker() path ( shadow-swap behavior, unchanged).
-    """
-    g, info = _make_guardian_with_running_module()
-    # NOTE: no entry in _reloads_in_flight for "fake_worker"
     g.adopt_worker = MagicMock(return_value=False)
 
     g.bus.publish(make_msg(
@@ -437,20 +379,17 @@ def test_module_reload_ack_in_boot_buffered_types():
 # ── Phase 2B routing-DOWN — ───────────────────────
 
 
-def test_reload_step6_module_shutdown_includes_target_pid_and_swap_id():
-    """Guardian's Step 6 MODULE_SHUTDOWN publish must carry payload.target_pid=old_pid + payload.swap_id=reload
-    swap_id. This is the routing-key field that the worker-side bus recv filter checks.
+def test_the_request_to_end_names_the_old_process_and_the_reload():
+    """a frame that is still on its way when the next process of the same name subscribes must not end that one, so
+    it carries the number of the process it is meant for.
     """
-    from titan_hcl.guardian_hcl import Guardian
-    import inspect
-    src = inspect.getsource(Guardian._reload_module_sync)
-    # The Step 6 publish must include both fields explicitly.
-    assert '"target_pid": old_pid' in src, (
-        "guardian._reload_module_sync Step 6 must set target_pid=old_pid in the MODULE_SHUTDOWN payload")
-    assert '"swap_id": swap_id' in src, (
-        "guardian._reload_module_sync Step 6 must set swap_id in the MODULE_SHUTDOWN payload")
-    assert '"reason": "reload"' in src, (
-        'guardian._reload_module_sync Step 6 reason must be "reload"')
+    g, info = _make_guardian_with_running_module()
+    sent, publish = [], g.bus.publish
+    g.bus.publish = lambda m, *a, **k: (sent.append(m), publish(m, *a, **k))[1]
+    info.process = MagicMock(pid=99999, **{"is_alive.return_value": False})
+    g.stop("fake_worker", reason="reload", swap_id="sw1")
+    asked = [m["payload"] for m in sent if m["type"] == bus.MODULE_SHUTDOWN]
+    assert asked == [{"reason": "reload", "target_pid": 99999, "swap_id": "sw1"}]
 
 
 def test_reload_step8_finalizes_state_running_after_module_ready():
@@ -560,22 +499,6 @@ def test_wait_for_reload_running_requires_matching_pid():
     g.stop_all()
 
 
-def test_reload_module_sync_has_no_adoption_handshake():
-    """the reload 7-step no longer drains rs.adoption_q nor emits a BUS_WORKER_ADOPT_ACK (the handshake is retired
-    for reload — it mis-routed in the peer-spawn split). The primitives stay live for kernel-swap (asserted by
-    test_guardian_adopt_worker / b2_1 e2e).
-    """
-    from titan_hcl.guardian_hcl import Guardian
-    import inspect
-    src = inspect.getsource(Guardian._reload_module_sync)
-    assert "adoption_q.get(" not in src, (
-        "reload 7-step must NOT drain rs.adoption_q (adoption retired for reload)")
-    assert "BUS_WORKER_ADOPT_ACK" not in src, (
-        "reload 7-step must NOT emit BUS_WORKER_ADOPT_ACK (adoption retired)")
-    assert "_wait_for_reload_running" in src, (
-        "reload 7-step must use the pid-validated _wait_for_reload_running")
-
-
 def test_reload_validation_trusts_shm_slot_when_info_state_lags():
     """when the orchestrator's in-process info.state LAGS at STARTING (e.g. boot/reload readiness timed out under
     load) but the worker's OWN SHM slot shows running for the registered LIVE pid, step-1 validation syncs from
@@ -599,7 +522,7 @@ def test_reload_validation_trusts_shm_slot_when_info_state_lags():
     g._module_state_reader_bank = _Bank()
 
     # Stop before a real spawn — we only exercise step-1 validation here.
-    g._spawn_for_reload = MagicMock(return_value="test_blocked_after_validation")
+    g._exchange = MagicMock(return_value="test_blocked_after_validation")
 
     res = asyncio.run(g.reload_module("lagmod", timeout_s=2.0))
     assert "not_running" not in (res.get("reason") or ""), (

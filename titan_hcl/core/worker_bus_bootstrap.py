@@ -41,7 +41,6 @@ def setup_worker_bus(name: str, recv_q, send_q,
                      *, env=None,
                      topics: Optional[list] = None,
                      reply_only: bool = False,
-                     phase_b_reload_swap_id: Optional[str] = None,
                      ) -> Tuple[object, object, Optional[object]]:
     """Resolve the worker's bus transport."""
     env = env if env is not None else os.environ
@@ -75,11 +74,6 @@ def setup_worker_bus(name: str, recv_q, send_q,
         from titan_hcl.core.bus_socket import BusSocketClient
         authkey = derive_bus_authkey(secret)
 
-        if phase_b_reload_swap_id is not None:
-            logger.info(
-                "[worker_bus_bootstrap] worker '%s' is a reload-spawn "
-                "(swap_id=%s) — readiness via pid-validated SHM slot, "
-                "no adopt emit", name, str(phase_b_reload_swap_id)[:8])
 
         client = BusSocketClient(
             titan_id=titan_id,

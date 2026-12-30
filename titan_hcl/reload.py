@@ -1,4 +1,4 @@
-"""titan_hcl.reload — per-module hot-reload (7-step sequence + pid-targeting + rollback)."""
+"""titan_hcl.reload — the exchange of a living module for a fresh one, for a restart and for a hot reload."""
 from __future__ import annotations
 import asyncio
 import logging
@@ -86,7 +86,7 @@ def _mr_symbols():
 
 
 class OrchestratorReloadMixin:
-    """Mixin providing per-module hot-reload (7-step sequence + pid-targeting + rollback) — see See + + + /.."""
+    """How a living module is put in the place of itself, for a restart and for a hot reload."""
 
     async def reload_module(self, module_name: str,
                             new_module_path: Optional[str] = None,
@@ -122,7 +122,7 @@ class OrchestratorReloadMixin:
                 return self._reload_result(
                     swap_id, module_name, "failed",
                     "unknown_module", started_ts)
-            if module_name in self._reloads_in_flight:
+            if module_name in self._reloads_in_flight or info.reload_in_flight:
                 self._write_reload_status(
                     swap_id, module_name, "failed",
                     "reload_in_flight", started_ts)
@@ -157,13 +157,11 @@ class OrchestratorReloadMixin:
                 return self._reload_result(
                     swap_id, module_name, "failed",
                     "no_process", started_ts)
-            old_process = info.process
             old_pid = info.pid
             rs = ReloadState(
                 swap_id=swap_id,
                 module_name=module_name,
                 old_pid=old_pid,
-                new_module_path=new_module_path,
                 started_ts=started_ts,
             )
             self._reloads_in_flight[module_name] = rs
@@ -175,90 +173,31 @@ class OrchestratorReloadMixin:
             self._write_reload_status(
                 swap_id, module_name, "spawning", None, started_ts)
 
-            # ── Step 3: spawn NEW alongside OLD ────────────────────────
-            spawn_err = self._spawn_for_reload(rs, info)
-            if spawn_err is not None:
-                return self._rollback_reload(
-                    rs, info, old_process, "spawn", spawn_err, started_ts)
-
-            if not self._pid_alive(rs.new_pid):
-                return self._rollback_reload(
-                    rs, info, old_process,
-                    "spawn", "new_died_post_spawn", started_ts)
-            rs.status = "adopted"
+            # ── Step 3: the exchange ───────────────────────────────────
+            stays = self._exchange(info, reason="reload", swap_id=swap_id,
+                                   limit_s=max(1.0, deadline - time.time()))
+            if stays is not None:
+                self._write_reload_status(
+                    swap_id, module_name, "rolled_back", stays, started_ts,
+                    new_pid=0, old_pid=old_pid)
+                return self._reload_result(
+                    swap_id, module_name, "rolled_back", stays, started_ts)
+            new_pid = info.pid
             self._write_reload_status(
                 swap_id, module_name, "adopted", None, started_ts,
-                new_pid=rs.new_pid, old_pid=old_pid)
+                new_pid=new_pid, old_pid=old_pid)
 
-            # ── Step 5: send MODULE_SHUTDOWN to OLD + grace + SIGKILL ─
-            self.bus.publish(make_msg(
-                MODULE_SHUTDOWN, "guardian", module_name, {
-                    "reason": "reload",
-                    "swap_id": swap_id,
-                    "target_pid": old_pid,
-                }))
-            # SUPERVISION_SHUTDOWN_GRACE_S=10s implicit
-            # match Guardian.stop() semantics (gentle SIGTERM → 2s grace
-            # for adopted workers; we have explicit grace here).
-            shutdown_grace_deadline = time.time() + 10.0
-            while time.time() < shutdown_grace_deadline:
-                if not self._pid_alive(old_pid):
-                    break
-                time.sleep(0.1)
-            if self._pid_alive(old_pid):
-                logger.warning(
-                    "[Guardian] Reload OLD pid=%s for '%s' did not exit "
-                    "gracefully within 10s — SIGKILL", old_pid, module_name)
-                try:
-                    os.kill(old_pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(
-                        "[Guardian] SIGKILL of OLD pid=%s failed: %s",
-                        old_pid, e)
-                # Brief wait for SIGKILL to take effect before swap
-                t_end = time.time() + 1.0
-                while time.time() < t_end:
-                    if not self._pid_alive(old_pid):
-                        break
-                    time.sleep(0.05)
-
-            # ── Step 6: atomic swap of info.process / info.pid / queues ─
-            with self._module_lock:
-                if old_process is not None:
-                    try:
-                        old_process.join(timeout=2.0)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    try:
-                        old_process.close()
-                    except (ValueError, OSError):
-                        # Process already closed or never started cleanly —
-                        # benign in this code path.
-                        pass
-                info.process = rs.new_process
-                info.pid = rs.new_pid
-                info.queue = rs.new_queue
-                info.send_queue = rs.new_send_queue
-                info.start_time = time.time()
-                info.last_heartbeat = time.time()
-                info.state = ModuleState.STARTING
-                # Keep reload_in_flight=True until NEW reaches SHM state=running
-                # so NEW gets boot grace without monitor_tick heartbeat-timeout
-                # restart-cycling it. Cleared in `finally`.
-
-            timeout_left = max(1.0, deadline - time.time())
             if not self._wait_for_reload_running(
-                    module_name, rs.new_pid, timeout_left):
+                    module_name, new_pid, max(1.0, deadline - time.time())):
                 self._write_reload_status(
                     swap_id, module_name, "failed",
                     "ready_timeout", started_ts,
-                    new_pid=rs.new_pid, old_pid=old_pid)
+                    new_pid=new_pid, old_pid=old_pid)
                 return self._reload_result(
                     swap_id, module_name, "failed",
                     "ready_timeout", started_ts)
 
+            # `_wait_for_reload_running` only reads; the state of the module is ours to set.
             with self._module_lock:
                 if info.state != ModuleState.RUNNING:
                     info.state = ModuleState.RUNNING
@@ -280,101 +219,54 @@ class OrchestratorReloadMixin:
                 info.reload_in_flight = False
                 self._reloads_in_flight.pop(module_name, None)
 
-    def _spawn_for_reload(self, rs: "ReloadState",
-                          info: ModuleInfo) -> Optional[str]:
-        """Spawn NEW subprocess alongside OLD, populating rs.new_process / rs.new_pid / rs.new_queue / rs.new_send_queue.
-        Returns None on success, an error string on failure.
-        """
-        import copy as _copy
+    def _exchange(self, info: "ModuleInfo", *, reason: str, limit_s: float,
+                  swap_id: Optional[str] = None) -> Optional[str]:
+        """Put a fresh process in the place of a living one, without losing what it knows."""
         import multiprocessing
-        from titan_hcl.orchestrator.core import _module_wrapper
+        from titan_hcl.core.spawn_owner import run_on_owner
+        name, old = info.spec.name, info.process
+        ours, its = multiprocessing.Pipe()
+        proc, queue, send_queue = self._make_process(info, gate=its)
 
-        method = info.spec.start_method
-        if method not in ("fork", "spawn"):
-            method = "fork"
-        ctx = multiprocessing.get_context(method)
-
-        if self.bus.has_socket_broker:
-            rs.new_queue = None
-            rs.new_send_queue = None
-        else:
-            rs.new_queue = ctx.Queue(maxsize=10000)
-            rs.new_send_queue = ctx.Queue(maxsize=10000)
-
-        reload_config = _copy.deepcopy(info.spec.config) \
-            if isinstance(info.spec.config, dict) else {}
-        reload_config["_phase_b_reload_swap_id"] = rs.swap_id
+        def send_away(why: str) -> str:
+            logger.warning("[Guardian] '%s' stays as it is (pid=%s): %s", name, info.pid, why)
+            ours.close()
+            if proc.pid is not None:
+                proc.kill()
+                proc.join(timeout=2.0)
+            return why
 
         try:
-            proc = ctx.Process(
-                target=_module_wrapper,
-                args=(
-                    info.spec.entry_fn,
-                    info.spec.name,
-                    rs.new_queue,
-                    rs.new_send_queue,
-                    reload_config,
-                    info.spec.start_method,
-                    info.spec.broadcast_topics,
-                    info.spec.reply_only,
-                ),
-                name=f"titan-{info.spec.name}-reload",
-                daemon=True,
-            )
-            proc.start()
-        except Exception as e:  # noqa: BLE001
-            logger.error(
-                "[Guardian] reload spawn failed for '%s': %s",
-                info.spec.name, e)
-            return f"spawn_exception:{e!r}"
-
-        rs.new_process = proc
-        rs.new_pid = proc.pid
-        logger.info(
-            "[Guardian] Reload: spawned NEW '%s' pid=%d alongside OLD pid=%d "
-            "(swap_id=%s)",
-            info.spec.name, proc.pid, rs.old_pid, rs.swap_id)
+            run_on_owner(proc.start)
+        except Exception as e:  # noqa: BLE001 — the old one is untouched
+            return send_away(f"not_started:{e!r}")
+        finally:
+            its.close()
+        until, loaded = time.monotonic() + limit_s, False
+        while not loaded and time.monotonic() < until and proc.is_alive():
+            try:
+                loaded = ours.poll(0.1) and ours.recv() == "loaded"
+            except (EOFError, OSError):
+                break
+        if not loaded:
+            proc.join(timeout=1.0)
+            return send_away("not_loaded:" + ("too_slow" if proc.is_alive() else f"exit_{proc.exitcode}"))
+        with self._module_lock:
+            if self._stop_requested or info.process is not old:
+                return send_away("stopped_meanwhile")
+            self.stop(name, reason=reason, swap_id=swap_id)
+            info.queue, info.send_queue = queue, send_queue
+            self._listen(info)
+            self._is_now(info, proc)
+            try:
+                ours.send("go")
+            except OSError:
+                # It died while it waited, and the old one is gone: a plain start is what is left.
+                logger.error("[Guardian] '%s': the new process died at the gate; starting another", name)
+                self.start(name)
+            finally:
+                ours.close()
         return None
-
-    def _rollback_reload(self, rs: "ReloadState", info: ModuleInfo,
-                         old_process: Optional[Process],
-                         failed_step: str, reason: str,
-                         started_ts: float) -> dict:
-        """Rollback path — kill NEW (still alive at this point), leave OLD untouched as sole owner. Caller is responsible
-        for clearing `info.reload_in_flight` (done in `_reload_module_sync` `finally`).
-        """
-        logger.warning(
-            "[Guardian] Reload rollback for '%s' (swap_id=%s): step=%s "
-            "reason=%s; killing NEW pid=%s, OLD pid=%s resumes as owner",
-            rs.module_name, rs.swap_id, failed_step, reason,
-            rs.new_pid, rs.old_pid)
-        # Kill NEW if it spawned
-        if rs.new_process is not None:
-            try:
-                rs.new_process.kill()
-                rs.new_process.join(timeout=2.0)
-                rs.new_process.close()
-            except (ValueError, OSError):
-                pass
-            except Exception as e:  # noqa: BLE001
-                logger.warning(
-                    "[Guardian] Reload rollback NEW kill failed for '%s': "
-                    "%s", rs.module_name, e)
-        # Also belt-and-suspenders: SIGKILL by pid if we have one
-        if rs.new_pid is not None and self._pid_alive(rs.new_pid):
-            try:
-                os.kill(rs.new_pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            except Exception:  # noqa: BLE001
-                pass
-        self._write_reload_status(
-            rs.swap_id, rs.module_name, "rolled_back",
-            f"{failed_step}:{reason}", started_ts,
-            new_pid=rs.new_pid, old_pid=rs.old_pid)
-        return self._reload_result(
-            rs.swap_id, rs.module_name, "rolled_back",
-            f"{failed_step}:{reason}", started_ts)
 
     def _write_reload_status(self, swap_id: str, module_name: str, status: str,
                              reason: Optional[str], started_ts: float,
