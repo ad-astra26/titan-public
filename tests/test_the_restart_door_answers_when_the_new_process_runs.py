@@ -55,6 +55,8 @@ HOUSE = textwrap.dedent("""
         dashboard._RESTART_AUDIT_LOG = "audit.log"
         if sys.argv[1] == "broken":
             open("small.py", "w").write("this is no python\\n")
+        if sys.argv[1] == "slow":       # it starts for longer than the main program waits at a boot
+            o._probe_wait_timeout_s = 0.5
         asked = SimpleNamespace(json=body, app=SimpleNamespace(state=SimpleNamespace(chat_bridge_bus=Bridge())))
         answer = asyncio.run(dashboard.post_v4_restart_module("small", asked, spawn=True))
         slot = o._ensure_module_state_reader_bank().read("small")
@@ -92,3 +94,10 @@ def test_the_door_says_when_nothing_was_restarted_and_why(tmp_path):
     end = _ask_the_door(tmp_path, "broken")
     assert end["code"] == 500 and "not_loaded" in end["answer"]["detail"], end
     assert end["slot"] == [end["old"], "running"]
+
+
+def test_a_process_that_starts_slowly_is_waited_for(tmp_path):
+    """In the lab his chat worker needed 23 s; the door said after 15 that nothing runs, and it ran."""
+    end = _ask_the_door(tmp_path, "slow")
+    assert end["code"] == 200, end
+    assert end["answer"]["data"]["pid"] == end["slot"][0] != end["old"] and end["slot"][1] == "running"

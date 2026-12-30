@@ -26,8 +26,8 @@ from titan_hcl.bus import (
 )
 from titan_hcl._phase_c_constants import MODULE_RELOAD_DEFAULT_TIMEOUT_S
 
-# Loading the code, the old one's save and end, the new one's start: each has its own limit in the orchestrator.
-MODULE_RESTART_ANSWER_LIMIT_S = 120.0
+# Longer than loading the code (60 s), the end of the old one (15 s) and the start of the new one (60 s) together: MODULE_*_LIMIT_S in the orchestrator.
+MODULE_RESTART_ANSWER_LIMIT_S = 140.0
 
 logger = logging.getLogger(__name__)
 

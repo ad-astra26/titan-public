@@ -81,6 +81,7 @@ BOOT_PACING_STAGGER_MAX_S = 4.0    # hard ceiling on the adaptive stagger
 MODULE_STOP_LIMIT_S = 15.0      # a module that has not ended (and saved) this long after its signal is killed
 WRITERS_LAST_S = 10.0          # of a full stop's budget, kept for the writers of the databases: 5 s for their clients, then what is open
 MODULE_LOAD_LIMIT_S = 60.0      # a new process that has not loaded its code by then is sent away; the old one stays
+MODULE_RUNS_LIMIT_S = 60.0      # so long, while it is alive, a restarted module may take to say "running" before the door says that it does not
 REENABLE_COOLDOWN_S = 180.0    # 3min (was 600) auto-re-enable cooldown
 MIN_CPU_DELTA_FOR_ALIVE = 1.0   # seconds of CPU time per heartbeat window proves liveness
 MAX_STARVED_CYCLES = 5          # how many consecutive starved-but-alive cycles to tolerate
@@ -648,9 +649,10 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             try:
                 why = self._restart(name, reason)
                 if why is None and swap_id:
-                    pid = self._modules[name].pid
-                    runs = self._wait_for_reload_running(name, pid, self._probe_wait_timeout_s)
-                    _tell("ready" if runs else "failed", None if runs else "not_running_yet", pid)
+                    pid, proc = self._modules[name].pid, self._modules[name].process
+                    runs = self._wait_for_reload_running(name, pid, MODULE_RUNS_LIMIT_S, proc)
+                    _tell("ready" if runs else "failed",
+                          None if runs else "not_running_yet" if proc is None or proc.is_alive() else f"ended_while_starting:exit_{proc.exitcode}", pid)
                 elif why is not None:
                     _tell("failed", why)
                 return why is None
@@ -1377,6 +1379,7 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         name: str,
         new_pid: int,
         timeout_s: float,
+        proc=None,
     ) -> bool:
         """block until the NEW reload worker (identified by `new_pid`) reaches `state=running` in its
         `module_<name>_state.bin` SHM slot.
@@ -1395,6 +1398,8 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             if (entry is not None and entry.state == "running"
                     and entry.pid == new_pid):
                 return True
+            if proc is not None and not proc.is_alive():
+                return False
             self._maybe_dispatch_probe(
                 name, entry.state if entry is not None else "", time.time())
             time.sleep(0.1)

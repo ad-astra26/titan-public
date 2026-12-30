@@ -164,8 +164,8 @@ def _handle_module_op(ctx: Context, action: str, name: str) -> tuple:
     kernel_path = template.format(name=name)
     if kquery:
         kernel_path = f"{kernel_path}?{kquery}"
-    # The kernel answers a restart when the new process runs, or after its own limit of 130 s.
-    return proxy.proxy_admin(ctx, kernel_path, method=kmethod, timeout=140.0)
+    # The kernel answers a restart when the new process runs, or after its own limit of 150 s.
+    return proxy.proxy_admin(ctx, kernel_path, method=kmethod, timeout=160.0)
 
 
 def dispatch(ctx: Context, method: str, path: str, query: dict,
