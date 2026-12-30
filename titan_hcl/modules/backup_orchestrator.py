@@ -311,6 +311,8 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
                         msg.get("payload", {}).get("reason"))
             break
 
+        # A checkpoint while it runs, or the first call of a full stop. Its end saves by itself; the manifest
+        # is atomic on the disk, so what is written here is the tracking dict.
         if msg_type == bus.SAVE_NOW:
             _save_rid = (msg.get("payload") or {}).get("request_id")
             _save_t0 = time.time()

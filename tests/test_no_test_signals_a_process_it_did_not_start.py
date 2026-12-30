@@ -95,7 +95,7 @@ def test_a_worker_that_ended_is_not_killed_by_its_old_number():
         info.process = SimpleNamespace(pid=somebody_else.pid, is_alive=lambda: False, terminate=lambda: None,
                                        kill=lambda: None, join=lambda timeout=None: None, close=lambda: None)
         info.pid, info.state = somebody_else.pid, ModuleState.RUNNING
-        o.stop("ended", reason="test", save_first=False)
+        o.stop("ended", reason="test")
         time.sleep(0.2)
         assert somebody_else.poll() is None, "stop() killed a process that is not its worker"
     finally:

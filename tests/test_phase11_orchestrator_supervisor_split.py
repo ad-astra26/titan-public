@@ -124,7 +124,7 @@ def test_supervisor_publish_module_restart_request_emits_bus_event():
 
 
 def test_supervisor_publish_module_restart_request_passes_extra_kwargs():
-    """`extra` kwargs propagate into the payload (e.g. save_first=False for fast-restart paths)."""
+    """`extra` kwargs propagate into the payload ."""
     bus = DivineBus()
     orchestrator = Orchestrator(bus)
     orchestrator.register(_spec("cgn"))
@@ -141,14 +141,14 @@ def test_supervisor_publish_module_restart_request_passes_extra_kwargs():
     bus.publish = spy  # type: ignore[method-assign]
 
     supervisor.publish_module_restart_request(
-        "cgn", reason="rss_overflow", save_first=False, save_timeout=5.0)
+        "cgn", reason="rss_overflow", exit_code=-9, seen_by="floor")
 
     assert len(captured) == 1
     payload = captured[0]["payload"]
     assert payload["name"] == "cgn"
     assert payload["reason"] == "rss_overflow"
-    assert payload["save_first"] is False
-    assert payload["save_timeout"] == 5.0
+    assert payload["exit_code"] == -9
+    assert payload["seen_by"] == "floor"
 
 
 def test_supervisor_publish_routing_does_not_short_circuit_orchestrator():

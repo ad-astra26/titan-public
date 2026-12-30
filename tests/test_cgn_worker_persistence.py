@@ -47,11 +47,9 @@ def test_cgn_worker_handles_save_now_and_saves_state():
                     if any(_calls_attr(s, "_save_state") for s in if_node.body):
                         save_now_branch_saves = True
     assert save_now_branch_saves, (
-        "the SAVE_NOW branch must call cgn._save_state() — without it the "
-        "Guardian's graceful save_first is a no-op for cgn (the original bug)")
+        "the SAVE_NOW branch must call cgn._save_state() — without it a checkpoint is a no-op for cgn")
     assert save_done_emitted, (
-        "SAVE_NOW handler should emit bus.SAVE_DONE so the orchestrator's "
-        "stop() doesn't block the full save_timeout")
+        "the SAVE_NOW handler answers whoever asked for the checkpoint")
 
 
 def test_cgn_worker_has_periodic_state_checkpoint():

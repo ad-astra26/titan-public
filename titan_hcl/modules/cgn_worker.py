@@ -1036,6 +1036,7 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             continue
 
         elif msg_type == bus.SAVE_NOW:
+            # A checkpoint while it runs, or the first call of a full stop. Its end saves by itself.
             _save_rid = (payload or {}).get("request_id")
             _save_t0 = time.time()
             _save_ok, _save_errs = True, 0

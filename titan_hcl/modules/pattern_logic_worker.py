@@ -464,6 +464,7 @@ def pattern_logic_worker_main(recv_queue, send_queue, name: str, config: dict) -
         if _swap.maybe_dispatch_swap_msg(msg):
             continue
 
+        # A checkpoint while it runs: every write is durable at once, so there is only the answer to give.
         if msg_type == bus.SAVE_NOW:
             _save_rid = (msg.get("payload") or {}).get("request_id")
             _t0 = time.time()

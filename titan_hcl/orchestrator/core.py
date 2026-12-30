@@ -79,6 +79,7 @@ BOOT_PACING_SWAP_FLOOR_MB = 3072.0 # swap_used above this → box is thrashing �
                                    # throttle even when MemAvailable reads OK
 BOOT_PACING_CAP_FLOOR = 2          # never drop in-flight below this (keeps progress)
 BOOT_PACING_STAGGER_MAX_S = 4.0    # hard ceiling on the adaptive stagger
+MODULE_STOP_LIMIT_S = 15.0      # a module that has not ended (and saved) this long after its signal is killed
 REENABLE_COOLDOWN_S = 180.0    # 3min (was 600) auto-re-enable cooldown
 MIN_CPU_DELTA_FOR_ALIVE = 1.0   # seconds of CPU time per heartbeat window proves liveness
 MAX_STARVED_CYCLES = 5          # how many consecutive starved-but-alive cycles to tolerate
@@ -511,9 +512,8 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         info.adopted = False
         info.adopt_ts = 0.0
 
-    def stop(self, name: str, reason: str = "requested",
-             save_first: bool = True, save_timeout: float = 30.0) -> None:
-        """Gracefully stop a module (SAVE_NOW → SAVE_DONE → SIGTERM → wait → SIGKILL)."""
+    def stop(self, name: str, reason: str = "requested") -> None:
+        """Ask one module to end and wait until it has ended; by force after ``MODULE_STOP_LIMIT_S``."""
         with self._module_lock:
             info = self._modules.get(name)
             if info is None:
@@ -568,78 +568,16 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             except Exception:  # noqa: BLE001
                 pass
 
-            logger.info("[Guardian] Stopping module '%s' (reason: %s, save_first=%s)",
-                        name, reason, save_first)
-
-            if save_first and info.process.is_alive():
-                import uuid as _uuid
-                save_rid = _uuid.uuid4().hex[:8]
-                try:
-                    self.bus.publish(make_msg(
-                        bus.SAVE_NOW, "guardian", name,
-                        {"module": name, "request_id": save_rid,
-                         "reason": reason}))
-                except Exception as _pub_err:
-                    logger.warning("[Guardian] SAVE_NOW publish failed: %s",
-                                   _pub_err)
-                save_deadline = time.time() + save_timeout
-                save_done_seen = False
-                drained_msgs: list = []  # re-enqueue non-heartbeat-class msgs
-                inline_processed = 0
-                while time.time() < save_deadline:
-                    try:
-                        m = self._guardian_queue.get(timeout=0.5)
-                    except Exception:
-                        continue
-                    _mt = m.get("type")
-                    if (_mt == bus.SAVE_DONE
-                            and m.get("payload", {}).get("module") == name
-                            and m.get("payload", {}).get("request_id") == save_rid):
-                        _p = m.get("payload", {})
-                        logger.info("[Guardian] SAVE_DONE from '%s': "
-                                    "saved=%s errors=%s (%dms)",
-                                    name, _p.get("saved"), _p.get("errors"),
-                                    _p.get("duration_ms", 0))
-                        save_done_seen = True
-                        break
-                    # Inline heartbeat/ready handler (Option A) — no need
-                    # to round-trip through the queue + monitor_tick later.
-                    if _mt == MODULE_HEARTBEAT:
-                        _src = m.get("src", "")
-                        _info = self._modules.get(_src)
-                        if _info is not None:
-                            _info.last_heartbeat = time.time()
-                            self._ingest_hb_self_metrics(_info, m.get("payload", {}))
-                            inline_processed += 1
-                        continue  # don't stash; consumed inline
-                    # Other types (rare during SAVE_NOW): stash for re-publish
-                    drained_msgs.append(m)
-                # Re-publish remaining drained messages so we don't lose them
-                for _dm in drained_msgs:
-                    try:
-                        self.bus.publish(_dm)
-                    except Exception:
-                        pass
-                if inline_processed:
-                    logger.info(
-                        "[Guardian] processed %d inline heartbeat/ready msg(s) "
-                        "during '%s' SAVE_NOW wait (Option A — prevents "
-                        "cascade-restart starvation)",
-                        inline_processed, name)
-                if not save_done_seen:
-                    logger.info("[Guardian] No SAVE_DONE from '%s' within "
-                                "%.1fs — module may not handle SAVE_NOW; "
-                                "proceeding with SHUTDOWN (post-loop cleanup "
-                                "still runs as fallback save)",
-                                name, save_timeout)
+            logger.info("[Guardian] Stopping module '%s' (reason: %s)", name, reason)
 
             self.bus.publish(make_msg(MODULE_SHUTDOWN, "guardian", name, {
                 "reason": reason, "target_pid": info.process.pid}))
 
+            # The signal is what ends it; the save runs in its `finally`.
             try:
                 if info.process.is_alive():
                     info.process.terminate()
-                    info.process.join(timeout=15.0)
+                    info.process.join(timeout=MODULE_STOP_LIMIT_S)
             except Exception:
                 pass
 
@@ -1740,19 +1678,18 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                 pass
 
         # per-module bookkeeping (queues, state, death-cause logging).
-        # `save_first=False`: the save window already happened above, and the
-        # processes are gone, so this is fast.
+        # The processes are gone, so this is fast.
         stopped = 0
         for name, _info in targets:
             try:
-                self.stop(name, reason=reason, save_first=False)
+                self.stop(name, reason=reason)
             except Exception:  # noqa: BLE001
                 pass
             stopped += 1
         return stopped
 
     def fast_kill(self, name: str) -> bool:
-        """Fast SIGTERM-then-SIGKILL on a module — NO SAVE_NOW dance."""
+        """Kill a module at once; it does not get the time to save."""
         info = self._modules.get(name)
         if info is None:
             logger.warning("[Guardian] fast_kill: unknown module '%s'", name)
