@@ -21,8 +21,9 @@ import numpy as np
 from titan_hcl import bus
 from titan_hcl.core.shadow_data_dir import resolve_data_path
 from titan_hcl.core.state_registry import RegistrySpec, StateRegistryReader, resolve_shm_root
-from titan_hcl.logic.felt_lately import talks
+from titan_hcl.logic.felt_lately import talks, texts
 from titan_hcl.logic.hormonal_shm_reader import HORMONE_NAMES
+from titan_hcl.logic.said_to_him import SaidToHim
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,14 @@ def acts(start: float, end: float, newest: int = 5000) -> list[tuple[float, list
     return sorted(did, key=lambda d: d[0])
 
 
+def brought_to_him(start: float, end: float) -> list[tuple]:
+    """What each message said to him between two moments brought him, without its words."""
+    said = texts(start, end)
+    ear = SaidToHim.before(start) if said else None
+    lines = [(at, who, ear.brings(text)) for at, who, text in said]
+    return [(at, who, h.known, h.words, None if h.felt is None else h.felt.astype("<f4").tobytes()) for at, who, h in lines]
+
+
 def balance_of(x: np.ndarray) -> list[float]:
     """How much each part of him is of one piece (1 = all its values alike), mean over the looks."""
     edges = np.cumsum([0, *PARTS.values()])
@@ -127,6 +136,7 @@ class FeltRecord:
             c.execute("CREATE INDEX IF NOT EXISTS record_open ON record(minute) WHERE doing IS NULL")
             c.execute("""CREATE TABLE IF NOT EXISTS wishes(at REAL, asked_by TEXT, because TEXT, strength REAL, became TEXT, act TEXT, ended REAL,
                 PRIMARY KEY (at, asked_by))""")
+            c.execute("CREATE TABLE IF NOT EXISTS heard(at REAL, who TEXT, known INTEGER, words INTEGER, felt BLOB, PRIMARY KEY (at, who))")
             c.execute("CREATE TABLE IF NOT EXISTS names(block TEXT, place INTEGER, name TEXT, PRIMARY KEY (block, place))")
             c.executemany("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", [(block, i, n) for block, names in FIXED.items() for i, n in enumerate(names)])
             self._names = dict(c.execute("SELECT name, place FROM names WHERE block = 'senses'"))
@@ -254,8 +264,10 @@ class FeltRecord:
             open_minutes = [r[0] for r in c.execute("SELECT minute FROM record WHERE doing IS NULL AND minute <= ? ORDER BY minute", (now - LATE_S - MINUTE_S,))]
             for minute in open_minutes:
                 did = acts(minute, minute + MINUTE_S)
+                heard = brought_to_him(minute, minute + MINUTE_S)
                 with c:
                     c.execute("UPDATE record SET doing = ? WHERE minute = ?", (json.dumps([act for _, act in did], ensure_ascii=False), minute))
+                    c.executemany("INSERT OR REPLACE INTO heard VALUES (?, ?, ?, ?, ?)", heard)
                     # His sentences come only from the drive to speak, and only its last wish is taken up: a sentence belongs to the wish before it.
                     c.executemany("""UPDATE wishes SET became = 'done', act = 'self_express', ended = ? WHERE asked_by = 'SPEAK' AND became IS NULL
                         AND at = (SELECT MAX(at) FROM wishes WHERE asked_by = 'SPEAK' AND at <= ?)""",

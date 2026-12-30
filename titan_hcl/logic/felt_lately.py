@@ -37,6 +37,19 @@ def talks(start: float, end: float) -> list[tuple[float, str, bool]]:
     return [(float(at), who, bool(answered)) for at, who, answered in _rows("agno_sessions.db", "titan_sessions", _ANSWERS, (int(start), start, end))]
 
 
+_WORDS = """
+SELECT json_extract(m.value, '$.created_at') AS at, s.user_id, json_extract(m.value, '$.content')
+FROM titan_sessions s, json_each(CASE json_type(s.runs) WHEN 'text' THEN json_extract(s.runs, '$') ELSE s.runs END) r, json_each(r.value, '$.messages') m
+WHERE s.updated_at >= ? AND s.runs IS NOT NULL AND json_extract(m.value, '$.role') = 'user' AND at >= ? AND at < ? ORDER BY at"""
+
+
+def texts(start: float, end: float) -> list[tuple[float, str, str]]:
+    """The words themselves: when, by whom, what. For his own ear only (`said_to_him.py`); whoever keeps something of
+    them keeps no words.
+    """
+    return [(float(at), who, text) for at, who, text in _rows("agno_sessions.db", "titan_sessions", _WORDS, (int(start), start, end)) if isinstance(text, str)]
+
+
 def word_gap(said: list[tuple[float, str, bool]]) -> float:
     """After a silence longer than this a talk is over."""
     return min(USUAL_GAP_FROM_S / max(1, len(said)), FIRST_GAP_S)
