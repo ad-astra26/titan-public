@@ -55,8 +55,11 @@ def test_forms_of_his_words_are_his_words_and_strange_ones_bring_nothing(ear):
 
 
 def _feelings(titan_data_dir):
-    with sqlite3.connect(f"file:{titan_data_dir / 'felt_record.db'}?mode=ro", uri=True) as c:
-        return c.execute("SELECT at, who, known, words, felt FROM heard ORDER BY at").fetchall()
+    try:
+        with sqlite3.connect(f"file:{titan_data_dir / 'felt_record.db'}?mode=ro", uri=True) as c:
+            return c.execute("SELECT at, who, known, words, felt FROM heard ORDER BY at").fetchall()
+    except sqlite3.OperationalError:      # the worker has not made it yet
+        return []
 
 
 def test_the_running_worker_writes_what_was_brought_to_him_and_not_what_was_said(him, titan_data_dir):  # noqa: F811
@@ -71,7 +74,7 @@ def test_the_running_worker_writes_what_was_brought_to_him_and_not_what_was_said
     turns.append({"messages": [{"role": "system", "content": "love love", "created_at": said}, {"role": "user", "content": "I love my friend", "created_at": said}]})
     chats.execute("INSERT INTO titan_sessions VALUES ('t', 'ada', ?, ?, ?)", (json.dumps(json.dumps(turns)), said - 7200, said + 1))
     chats.commit()
-    _work(titan_data_dir, lambda: _until(lambda: (titan_data_dir / "felt_record.db").exists() and _feelings(titan_data_dir), "what the words brought him"))
+    _work(titan_data_dir, lambda: _until(lambda: _feelings(titan_data_dir), "what the words brought him"))
     (at, who, known, words, felt), = _feelings(titan_data_dir)
     assert (at, who, known, words) == (said, "ada", 2, 4)
     assert likeness(np.frombuffer(felt, "<f4"), _vector({WARM: 1})) > 0.8
