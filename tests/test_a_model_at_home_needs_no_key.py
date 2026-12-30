@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from titan_hcl.inference import get_provider, has_a_model
+from titan_hcl.inference import get_provider, his_provider
 from titan_hcl.inference.lines import lines
 
 
@@ -53,10 +53,11 @@ def ollama(monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["ollama_cloud", "custom"])
-def test_he_talks_and_thinks_with_it(ollama, name):
+def test_he_talks_and_thinks_with_it(ollama, name, monkeypatch):
     asked, cfgs = ollama
     cfg = cfgs[name]
-    assert has_a_model(cfg), "his workers would do without a model"
+    monkeypatch.setattr("titan_hcl.params.get_params", lambda _section: cfg)
+    assert his_provider(), "his workers would do without a model"
     provider = get_provider(name, cfg)
     assert asyncio.run(provider.chat(messages=[{"role": "user", "content": "hello"}], model="small", max_tokens=5))
 
@@ -77,8 +78,9 @@ def test_he_talks_and_thinks_with_it(ollama, name):
     ({"inference_provider": "openrouter", "openrouter_api_key": "k"}, True),
     ({"inference_provider": "openrouter", "internal_inference_provider": "ollama_cloud", "openrouter_api_key": "k"}, False),
 ])
-def test_who_has_a_model(cfg, has):
-    assert has_a_model(cfg) is has
+def test_who_has_a_model(cfg, has, monkeypatch):
+    monkeypatch.setattr("titan_hcl.params.get_params", lambda _section: cfg)
+    assert bool(his_provider()) is has
 
 
 def test_an_empty_key_for_a_cloud_stays_empty():

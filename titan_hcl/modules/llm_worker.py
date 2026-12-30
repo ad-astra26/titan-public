@@ -54,13 +54,9 @@ def llm_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
     ollama_cloud = None
     try:
-        from titan_hcl.inference import has_a_model, get_provider, resolve_internal_provider_name
-        if has_a_model(config):
-            ollama_cloud = get_provider(
-                resolve_internal_provider_name(config), config)
-            logger.info(
-                "[LLMWorker] provider %s ready", ollama_cloud.name
-            )
+        from titan_hcl.inference import his_provider
+        ollama_cloud = his_provider()
+        logger.info("[LLMWorker] provider %s %s", ollama_cloud.name, "ready" if ollama_cloud else "has no key yet")
     except Exception as e:
         logger.warning("[LLMWorker] Ollama Cloud init failed: %s", e)
 

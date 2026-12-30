@@ -219,11 +219,10 @@ def _append_critique_jsonl(data_dir: str, entry: dict, retention_days: int) -> N
 
 
 def _load_meta_teacher_llm_ctx(full_config: dict):
-    """Returns (api_base, internal_key, model) — model via `get_model_for_task("meta_teacher")` retained for parity
-    with the old _load_ollama_client return shape. (None, None, None) when no internal_key configured.
+    """Returns (api_base, internal_key), (None, None) when no internal_key is configured. The model is looked up at
+    each call.
     """
     try:
-        from titan_hcl.inference import get_model_for_task
         api_cfg = get_params("api") or {}
         internal_key = api_cfg.get("internal_key", "") or ""
         if not internal_key:
@@ -238,28 +237,28 @@ def _load_meta_teacher_llm_ctx(full_config: dict):
         if not internal_key:
             logger.warning(
                 "[MetaTeacher] No api.internal_key — LLM calls will noop")
-            return None, None, None
+            return None, None
         api_port = int(api_cfg.get("port", 7777))
         api_base = f"http://127.0.0.1:{api_port}"
-        model = get_model_for_task("meta_teacher")
-        return api_base, internal_key, model
+        return api_base, internal_key
     except Exception as e:
         logger.error("[MetaTeacher] LLM context init failed: %s", e)
-        return None, None, None
+        return None, None
 
 
-async def _call_llm(api_base, internal_key, model, system_prompt, user_prompt, timeout_s):
+async def _call_llm(api_base, internal_key, system_prompt, user_prompt, timeout_s):
     """Invoke /v4/llm-distill. Returns text response or empty string on failure."""
     if not internal_key:
         return ""
     try:
+        from titan_hcl.inference import get_model_for_task
         from titan_hcl.logic.llm_distill_client import distill_via_http_async
         return await distill_via_http_async(
             text=user_prompt,
             instruction=system_prompt,
             api_base=api_base,
             internal_key=internal_key,
-            model=model,
+            model=get_model_for_task("meta_teacher"),
             max_tokens=300,
             temperature=0.3,
             consumer="meta_teacher",
@@ -392,7 +391,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         binding_store = None
 
     inference_cfg = get_params("inference") or {}
-    llm_api_base, llm_internal_key, llm_model = _load_meta_teacher_llm_ctx(config)
+    llm_api_base, llm_internal_key = _load_meta_teacher_llm_ctx(config)
     system_prompt = build_system_prompt()
 
     pending_suggestions: dict[str, deque] = {}
@@ -448,7 +447,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
     # Single-threaded asyncio runner for LLM calls
     async def _critique_chain(payload: dict) -> tuple:
         """Returns (critique_dict|None, raw_response)."""
-        if not llm_internal_key or llm_model is None:
+        if not llm_internal_key:
             return None, ""
         try:
             user_prompt = build_user_prompt(payload)
@@ -456,7 +455,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             logger.warning("[MetaTeacher] build_user_prompt failed: %s", e)
             return None, ""
         raw = await _call_llm(
-            llm_api_base, llm_internal_key, llm_model,
+            llm_api_base, llm_internal_key,
             system_prompt, user_prompt,
             float(config.get("llm_timeout_s", 30.0)))
         # v2: pass used_primitives so parse_critique can defensively strip
@@ -574,7 +573,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
 
     async def _self_assess_voice() -> tuple:
         """Async LLM call for voice self-assessment. Returns (update|None, raw)."""
-        if not llm_internal_key or llm_model is None:
+        if not llm_internal_key:
             return None, ""
         stats = _gather_voice_stats()
         try:
@@ -583,7 +582,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             logger.warning("[MetaTeacher] build_self_assess_prompt failed: %s", e)
             return None, ""
         raw = await _call_llm(
-            llm_api_base, llm_internal_key, llm_model,
+            llm_api_base, llm_internal_key,
             system_prompt, user_prompt,
             float(config.get(
                 "voice_self_assess_timeout_s",

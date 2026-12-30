@@ -22,40 +22,22 @@ from titan_hcl.params import get_params
 
 logger = logging.getLogger(__name__)
 
-
-_LIGHT_MODEL = "gemma4:31b"
-_MEDIUM_MODEL = "ministral-3:8b"
-_HEAVY_MODEL = "gemma4:31b"  # live heavy tier (config-overridable via ollama_cloud_heavy_model)
-_TEACHER_MODEL = "gemma4:31b"
-
-try:
-    _inf = get_params("inference")
-    _LIGHT_MODEL = _inf.get("ollama_cloud_light_model", _LIGHT_MODEL)
-    _HEAVY_MODEL = _inf.get("ollama_cloud_heavy_model", _HEAVY_MODEL)
-    _TEACHER_MODEL = _inf.get("ollama_cloud_teacher_model", _TEACHER_MODEL)
-except Exception:
-    pass  # Use defaults
-
-TASK_MODEL_MAP: dict[str, str] = {
-    # Light — scoring, policy checks, haiku
-    "meditation_scoring": _LIGHT_MODEL,
-    "policy_check": _LIGHT_MODEL,
-    "haiku": _LIGHT_MODEL,
-    "skill_validation": _LIGHT_MODEL,
-    "art_title": _LIGHT_MODEL,
-    "language_teacher": _TEACHER_MODEL,   # dedicated — stronger new-word instruction-following
-    "meta_teacher": _LIGHT_MODEL,
-    # Medium — guardian analysis, social synthesis
-    "guardian_veto": _MEDIUM_MODEL,
-    "social_synthesis": _MEDIUM_MODEL,
-    "document_distill": _MEDIUM_MODEL,
-    # Heavy — research distillation, cognify, code gen
-    "research_distill": _HEAVY_MODEL,
-    "cognee_cognify": _HEAVY_MODEL,
-    "agency_code_gen": _HEAVY_MODEL,
+# ── Smart Model Routing — task complexity → model tier ──
+# `[inference] ollama_cloud_<tier>_model` names the model of a tier. It is read when it is needed: what is set now counts, not what was set at his start.
+_BUILT_IN = {
+    "light": "gemma4:31b",       # fast tasks: scoring, haiku
+    "medium": "ministral-3:8b",
+    "heavy": "gemma4:31b",       # research, code
+    "teacher": "gemma4:31b",
 }
 
-_DEFAULT_MODEL = _LIGHT_MODEL
+#: Which tier does which work.
+TASK_MODEL_MAP: dict[str, str] = {
+    "meditation_scoring": "light", "policy_check": "light", "haiku": "light", "skill_validation": "light", "art_title": "light", "meta_teacher": "light",
+    "language_teacher": "teacher",
+    "guardian_veto": "medium", "social_synthesis": "medium", "document_distill": "medium",
+    "research_distill": "heavy", "cognee_cognify": "heavy", "agency_code_gen": "heavy",
+}
 
 
 def _as_candidates(listed, legacy) -> list[str]:
@@ -70,7 +52,10 @@ def _as_candidates(listed, legacy) -> list[str]:
 
 def get_model_for_task(task_name: str) -> str:
     """Return the appropriate model for a given task name."""
-    return TASK_MODEL_MAP.get(task_name, _DEFAULT_MODEL)
+    tier = TASK_MODEL_MAP.get(task_name, "light")
+    # The medium tier has never had a setting of its own.
+    named = None if tier == "medium" else (get_params("inference") or {}).get(f"ollama_cloud_{tier}_model")
+    return named or _BUILT_IN[tier]
 
 
 class OllamaCloudProvider(InferenceProvider):
@@ -84,13 +69,13 @@ class OllamaCloudProvider(InferenceProvider):
         # Agno chat path uses gemma4:31b (highest quality available);
         # internal RPC callers pass model= explicitly via get_model_for_task.
         self._chat_model = cfg.get(
-            "ollama_cloud_chat_model", _HEAVY_MODEL
+            "ollama_cloud_chat_model", _BUILT_IN["heavy"]
         )
         self._lines = _lines.lines(cfg, self.first_line, self._chat_model)
         self._model_class_map = {
-            "fast":  cfg.get("ollama_cloud_fast_model",  _LIGHT_MODEL),
-            "light": cfg.get("ollama_cloud_light_model", _LIGHT_MODEL),
-            "heavy": cfg.get("ollama_cloud_heavy_model", _HEAVY_MODEL),
+            "fast":  cfg.get("ollama_cloud_fast_model",  _BUILT_IN["light"]),
+            "light": cfg.get("ollama_cloud_light_model", _BUILT_IN["light"]),
+            "heavy": cfg.get("ollama_cloud_heavy_model", _BUILT_IN["heavy"]),
         }
         self._model_class_candidates = {
             tier: _as_candidates(
@@ -385,7 +370,7 @@ class OllamaCloudProvider(InferenceProvider):
         # Use the canonical model default (light tier — gemma4:31b legacy)
         # NOT the heavy chat model. Preserves scoring + haiku + teacher
         # latency profiles.
-        use_model = model or _DEFAULT_MODEL
+        use_model = model or self._model_class_map["light"]
         return await super().complete(
             prompt,
             system=system,
@@ -408,7 +393,7 @@ class OllamaCloudProvider(InferenceProvider):
                 "You are a scoring system. Respond with ONLY a single "
                 "decimal number between 0.0 and 1.0."
             ),
-            model=model or _DEFAULT_MODEL,
+            model=model or self._model_class_map["light"],
             temperature=0.1,
             max_tokens=20,
             timeout=timeout,

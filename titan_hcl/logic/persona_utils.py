@@ -526,10 +526,8 @@ class PersonaAgent:
         })
 
         try:
-            from titan_hcl.inference import get_provider
-            from titan_hcl.params import get_params
-            cfg = get_params("inference")
-            said = await get_provider(cfg["inference_provider"], cfg).chat(messages, model=self.llm_model, temperature=0.8, max_tokens=300, timeout=60.0)
+            from titan_hcl.inference import his_provider
+            said = await his_provider(for_people=True).chat(messages, model=self.llm_model, temperature=0.8, max_tokens=300, timeout=60.0)
             if said:
                 return said
         except Exception as e:

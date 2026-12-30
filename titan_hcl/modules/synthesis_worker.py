@@ -1928,28 +1928,13 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
 
         propose_fn = None
         decompose_fn = None  # Bridge — Engram→Object decompose (same provider)
-        inference_cfg = get_params("inference") or {}
         try:
-            from titan_hcl.inference import has_a_model, get_provider as _get_provider, resolve_internal_provider_name
-            if has_a_model(inference_cfg):
-                provider = _get_provider(
-                    resolve_internal_provider_name(inference_cfg), inference_cfg)
-                propose_fn = make_default_llm_propose(provider)
-                decompose_fn = make_default_decompose(provider)
-                model = inference_cfg.get(
-                    "ollama_cloud_model", "") or "default"
-                logger.info(
-                    "[synthesis_worker] Ollama Cloud LLM proposer wired "
-                    "(model=%s) — ConsolidationPass will make real "
-                    "NEW/VERSION_BUMP/REJECT verdicts",
-                    model,
-                )
-            else:
-                logger.info(
-                    "[synthesis_worker] [inference] no language model: "
-                    "ConsolidationPass falls back to all-reject "
-                    "proposer (pass summary TXs still anchored)",
-                )
+            from titan_hcl.inference import his_provider
+            provider = his_provider()
+            propose_fn = make_default_llm_propose(provider)
+            decompose_fn = make_default_decompose(provider)
+            logger.info("[synthesis_worker] his thoughts are consolidated by %s%s", provider.name,
+                        "" if provider else ", which has no key yet: until then every proposal is rejected (pass summary TXs still anchored)")
         except Exception as e:
             logger.warning(
                 "[synthesis_worker] Ollama Cloud provider construction "
@@ -2866,12 +2851,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
             def _llm_judge_call(prompt: str, timeout_s: float) -> str:
                 try:
                     import asyncio as _aio
-                    from titan_hcl.inference import (
-                        get_provider as _get_provider,
-                        resolve_internal_provider_name)
-                    _inf_cfg = get_params("inference") or {}
-                    provider = _get_provider(
-                        resolve_internal_provider_name(_inf_cfg), _inf_cfg)
+                    from titan_hcl.inference import his_provider
+                    provider = his_provider()
                     out = _aio.run(provider.complete(
                         prompt=prompt, temperature=0.2, max_tokens=300,
                         timeout=float(timeout_s),
@@ -2913,12 +2894,8 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
             def _miner_llm_propose(cluster_meta: dict, kind: str):
                 try:
                     import asyncio as _aio
-                    from titan_hcl.inference import (
-                        get_provider as _get_provider,
-                        resolve_internal_provider_name)
-                    _inf_cfg = get_params("inference") or {}
-                    provider = _get_provider(
-                        resolve_internal_provider_name(_inf_cfg), _inf_cfg)
+                    from titan_hcl.inference import his_provider
+                    provider = his_provider()
                     seq_str = " → ".join(
                         f"{tool}({args_shape})" for tool, args_shape in cluster_meta.get("sequence", [])
                     )

@@ -322,6 +322,7 @@ def build_shared_chat_context(
     _install_agno_table_reflection_cache()
 
     from titan_hcl import inference
+    from titan_hcl.params import get_params
     from titan_hcl.modules.agno_guardrails import GuardianGuardrail
     from titan_hcl.modules.agno_hooks import create_pre_hook, create_post_hook
     from titan_hcl.modules.agno_tools import create_tools
@@ -331,37 +332,18 @@ def build_shared_chat_context(
         agent_config = (
             getattr(plugin, "_full_config", {}) or {}
         ).get("agent", {})
-    from titan_hcl.params import get_params
-    _canon_inf = get_params("inference") or {}
-    _plugin_inf = (getattr(plugin, "_full_config", {}) or {}).get(
-        "inference", {}
-    ) or {}
-    inference_cfg = {**_canon_inf, **_plugin_inf}
-    merged_cfg: dict[str, Any] = {**inference_cfg, **agent_config}
-
-    provider_name = merged_cfg.get("provider") or inference_cfg.get(
-        "inference_provider"
-    )
-    if not provider_name:
-        raise ValueError(
-            "[AgnoFactory] No inference provider configured — set "
-            "[inference] inference_provider in config.toml (no hardcoded default)."
-        )
-    try:
-        provider = inference.get_provider(provider_name, merged_cfg)
-        model = provider.get_agno_model()
-    except Exception as e:
-        logger.error(
-            "[AgnoFactory] configured inference provider '%s' failed to "
-            "construct: %s", provider_name, e,
-        )
-        raise
+    # His settings as they are now (`his_provider`), never the copy in plugin._full_config: that is what was set when this process started.
+    # What cannot be used is said loudly and stops the build; there is no other provider to fall back to.
+    merged_cfg: dict[str, Any] = {**(get_params("inference") or {}), **agent_config}
+    provider = inference.his_provider(for_people=True, also=agent_config)
+    provider_name = provider.name
+    model = provider.get_agno_model()
 
     logger.info(
-        "[AgnoFactory] LLM provider: %s (model: %s, base_url: %s, key: %s...)",
+        "[AgnoFactory] LLM provider: %s (model: %s, base_url: %s, key: %s)",
         provider_name, model.id,
         getattr(model, "base_url", "N/A"),
-        (model.api_key[:15] + "...") if model.api_key else "NONE",
+        "set" if model.api_key else "none",
     )
 
     # ── Build hooks + guardrail + tools (refactored to use plugin surface) ──

@@ -118,44 +118,14 @@ def test_propose_fn_provider_exception_returns_reject():
 # ── Worker boot path integration (mock the full chain) ─────────────
 
 
-def test_synthesis_worker_boot_wires_proposer_when_api_key_present(monkeypatch):
-    """Smoke-test the boot path: when [inference].ollama_cloud_api_key is set in synthesis worker config, the boot
-    path imports get_provider + constructs OllamaCloudProvider + wraps with make_default_llm_propose.
-    """
-    inference_cfg = {
-        "ollama_cloud_api_key": "fake-key-for-test",
-        "ollama_cloud_model": "deepseek-v3.1:671b",
-    }
+@pytest.mark.parametrize("key, reason", [("", "llm_proposer_unconfigured"), ("a key", "llm_provider_error: ConnectionError")])
+def test_without_a_key_nothing_is_asked_and_everything_rejected(monkeypatch, key, reason):
+    """The provider his worker takes. The moment there is a key, it is asked."""
+    from titan_hcl.inference import OllamaCloudProvider, his_provider
 
-    # Mirror the worker's boot block.
-    from titan_hcl.inference import get_provider
-    provider = get_provider("ollama_cloud", inference_cfg)
-    assert provider is not None
-
-    propose = make_default_llm_propose(provider)
-    assert callable(propose)
-
-
-def test_synthesis_worker_boot_falls_back_when_api_key_missing():
-    """Worker boot's fallback path: empty ollama_cloud_api_key → no provider construction, propose_fn is the all-
-    reject sentinel.
-    """
-    inference_cfg = {"ollama_cloud_api_key": ""}
-
-    # Mirror the worker's boot block (the if api_key: branch never fires).
-    api_key = inference_cfg.get("ollama_cloud_api_key", "") or ""
-    propose_fn = None
-    if api_key:
-        from titan_hcl.inference import get_provider
-        provider = get_provider("ollama_cloud", inference_cfg)
-        propose_fn = make_default_llm_propose(provider)
-    assert propose_fn is None
-
-    # Fall-through to the all-reject sentinel (replicated from worker boot).
-    def fallback(_cluster):
-        return LLMProposal(
-            action="reject", reason="llm_proposer_unconfigured",
-        )
-    result = fallback(_cluster_with())
-    assert result.action == "reject"
-    assert result.reason == "llm_proposer_unconfigured"
+    async def refuses(self, *_a, **_kw):
+        raise ConnectionError("asked")
+    monkeypatch.setattr(OllamaCloudProvider, "complete", refuses)
+    monkeypatch.setattr("titan_hcl.params.get_params", lambda _section: {"inference_provider": "ollama_cloud", "ollama_cloud_api_key": key})
+    result = make_default_llm_propose(his_provider())(_cluster_with())
+    assert (result.action, result.reason) == ("reject", reason)

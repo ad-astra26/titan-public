@@ -197,11 +197,8 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
     # flows). The perturbation is the teaching gesture; CGN's signal is record_outcome.
     provider = None
     try:
-        inference_cfg = (get_params("inference") or {})
-        from titan_hcl.inference import has_a_model, get_provider as _get_provider, resolve_internal_provider_name
-        if has_a_model(inference_cfg):
-            provider = _get_provider(
-                resolve_internal_provider_name(inference_cfg), inference_cfg)
+        from titan_hcl.inference import his_provider
+        provider = his_provider()
     except Exception as e:  # noqa: BLE001
         logger.info("[felt_teaching] perturbation provider unavailable "
                     "(record_outcome still flows): %s", e)
@@ -329,7 +326,7 @@ def _process_candidate(payload, store, client, teacher, provider,
 
     # Felt-perturbation teaching gesture (prompt-build in LanguageTeacher; LLM here).
     perturbation = None
-    if provider is not None:
+    if provider:
         try:
             import asyncio as _asyncio
             spec = teacher.build_felt_perturbation(label, felt_state, domain_hint)

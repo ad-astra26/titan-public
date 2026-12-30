@@ -150,7 +150,7 @@ class TestLLMFailurePath:
 
     def test_chain_complete_produces_neutral_feedback(self, monkeypatch):
         monkeypatch.setattr(
-            mtw, "_load_meta_teacher_llm_ctx", lambda full_config: (None, None, None))
+            mtw, "_load_meta_teacher_llm_ctx", lambda full_config: (None, None))
         with tempfile.TemporaryDirectory() as tmp:
             config = make_config(tmp)
             recv = queue.Queue(maxsize=100)
@@ -238,7 +238,7 @@ class TestMockedLLMFullPath:
         )
 
         def fake_loader(full_config):
-            return ("http://127.0.0.1:7777", "fake-key", "fake-model")
+            return ("http://127.0.0.1:7777", "fake-key")
 
         async def fake_distill(**kwargs):
             return FAKE_PAYLOAD

@@ -38,12 +38,6 @@ def _day_window_epochs(day: str) -> tuple[float, float]:
     return start.timestamp(), (start + timedelta(days=1)).timestamp()
 
 
-def _resolve_provider_name(inference_cfg: dict) -> str:
-    """The configured inference provider for the worker's own LLM call."""
-    return (inference_cfg.get("inference_provider")
-            or inference_cfg.get("provider") or "ollama_cloud")
-
-
 async def _compose_diary(provider, verifier, prompts: dict) -> tuple[str, bool]:
     """The worker's OWN grounded-compose + OVG ( ③, self-contained)."""
     if provider is None:
@@ -652,11 +646,9 @@ def soul_diary_worker_main(recv_queue, send_queue, name: str,
     # provider None → authoring soft-fails to the minimal grounded entry.
     provider = None
     try:
-        inference_cfg = get_params("inference") or {}
-        provider_name = _resolve_provider_name(inference_cfg)
-        from titan_hcl.inference import get_provider
-        provider = get_provider(provider_name, inference_cfg)
-        logger.info("[soul_diary] inference provider=%s", provider_name)
+        from titan_hcl.inference import his_provider
+        provider = his_provider(for_people=True)
+        logger.info("[soul_diary] inference provider=%s", provider.name)
     except Exception as e:  # noqa: BLE001
         logger.warning("[soul_diary] inference provider unavailable "
                        "(diary will use minimal grounded entries): %s", e)

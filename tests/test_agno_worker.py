@@ -229,19 +229,17 @@ class TestCreateAgentFactory:
             assert kwargs["name"] == "TitanTest"
             assert kwargs["add_history_to_context"] is False
 
-    def test_create_agent_raises_on_unknown_provider_no_venice_fallback(self):
+    def test_create_agent_raises_on_unknown_provider_no_venice_fallback(self, setting):
         """An unknown/failing inference provider must surface LOUDLY — it must NOT silently fall back to a hardcoded
         'venice'.
         """
         from titan_hcl.modules.agno_worker_plugin import WorkerPlugin
         plugin = WorkerPlugin(
             bus_client=MagicMock(),
-            config={
-                "inference": {"inference_provider": "definitely-not-real"},
-                "agent": {},
-            },
+            config={"agent": {}},
         )
         plugin.guardian = MagicMock()
+        setting("inference", inference_provider="definitely-not-real")
         with patch("agno.agent.Agent"), patch("agno.db.sqlite.async_sqlite.AsyncSqliteDb"):
             from titan_hcl.modules.agno_agent_factory import create_agent
             with pytest.raises(ValueError, match="[Uu]nknown inference provider"):

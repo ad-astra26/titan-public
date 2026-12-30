@@ -253,6 +253,8 @@ def make_default_llm_propose(provider: Any) -> Any:
     """
 
     def _propose(cluster: Cluster) -> LLMProposal:
+        if not provider:
+            return LLMProposal(action="reject", reason="llm_proposer_unconfigured")
         prompt = _build_cluster_prompt(cluster)
         try:
             text = asyncio.run(provider.complete(
@@ -288,6 +290,8 @@ def make_default_decompose(provider: Any, *, max_objects: int = 8) -> Any:
     from titan_hcl.logic.language_teacher import LanguageTeacher
 
     def _decompose(name: str, sample_content: str = "") -> list[str]:
+        if not provider:
+            return []
         spec = LanguageTeacher.build_decompose_prompt(
             name, sample_content, max_objects=max_objects)
         try:

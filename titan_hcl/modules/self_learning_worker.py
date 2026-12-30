@@ -1694,11 +1694,8 @@ class _IntrospectionRoutine:
         self._verifier = None
         if bool(self.cfg.get("inner_voice_enabled", True)):
             try:
-                from titan_hcl.params import get_params as _gp
-                from titan_hcl.inference import get_provider
-                inf_cfg = _gp("inference") or {}
-                from titan_hcl.modules.soul_diary_worker import _resolve_provider_name
-                self._provider = get_provider(_resolve_provider_name(inf_cfg), inf_cfg)
+                from titan_hcl.inference import his_provider
+                self._provider = his_provider(for_people=True)
                 from titan_hcl.logic.output_verifier import OutputVerifier
                 self._verifier = OutputVerifier(titan_id=titan_id)
                 self._compose_voice = self._compose_inner_voice
