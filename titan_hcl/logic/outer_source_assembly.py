@@ -9,6 +9,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from titan_hcl.logic.felt_lately import felt_lately
+from titan_hcl.utils.silent_swallow import swallow_warn
+
 logger = logging.getLogger(__name__)
 
 
@@ -163,34 +166,36 @@ class OuterHeavyStatsRefresher:
     def _loop(self) -> None:
         time.sleep(20)  # let producers boot
         while True:
-            try:
-                self.cache["inner_memory_stats"] = self._read_inner_memory()
-            except Exception as _e:
-                logger.debug("[OuterHeavyStats] inner_memory: %s", _e)
-            try:
-                self.cache["social_x_gateway_stats"] = self._read_social_x()
-            except Exception as _e:
-                logger.debug("[OuterHeavyStats] social_x: %s", _e)
-            try:
-                self.cache["events_teacher_stats"] = self._read_events_teacher()
-            except Exception as _e:
-                logger.debug("[OuterHeavyStats] events_teacher: %s", _e)
-            try:
-                ce = self._read_community_engagement()
-                if ce is not None:
-                    self.cache["community_engagement_stats"] = ce
-            except Exception as _e:
-                logger.debug("[OuterHeavyStats] community_engagement: %s", _e)
-            # OSH dream_recall — heavy SQL COUNT against experiential_memory;
-            # says NEVER inline in the gather hot path (was refreshed
-            # here in the deleted parent _heavy_stats_refresher).
-            try:
-                osh = self.outer_spirit_history
-                if osh is not None and hasattr(osh, "refresh_dream_recall"):
-                    osh.refresh_dream_recall()
-            except Exception as _e:
-                logger.debug("[OuterHeavyStats] osh dream_recall: %s", _e)
+            self.look()
             time.sleep(60)
+
+    def look(self) -> None:
+        """One round: every store is read, each failure leaves the last value standing."""
+        try:
+            self.cache["inner_memory_stats"] = self._read_inner_memory()
+        except Exception as _e:
+            logger.debug("[OuterHeavyStats] inner_memory: %s", _e)
+        try:
+            self.cache["social_x_gateway_stats"] = self._read_social_x()
+        except Exception as _e:
+            logger.debug("[OuterHeavyStats] social_x: %s", _e)
+        try:
+            self.cache["events_teacher_stats"] = self._read_events_teacher()
+        except Exception as _e:
+            logger.debug("[OuterHeavyStats] events_teacher: %s", _e)
+        try:
+            self.cache["felt_lately"] = felt_lately()
+        except Exception as _e:
+            swallow_warn("[OuterHeavyStats] company, reach and discovery", _e, key="logic.outer_source_assembly.felt_lately", throttle=60)
+        # OSH dream_recall — heavy SQL COUNT against experiential_memory;
+        # says NEVER inline in the gather hot path (was refreshed
+        # here in the deleted parent _heavy_stats_refresher).
+        try:
+            osh = self.outer_spirit_history
+            if osh is not None and hasattr(osh, "refresh_dream_recall"):
+                osh.refresh_dream_recall()
+        except Exception as _e:
+            logger.debug("[OuterHeavyStats] osh dream_recall: %s", _e)
 
     def _read_inner_memory(self) -> dict:
         import sqlite3 as _sql
@@ -224,17 +229,6 @@ class OuterHeavyStatsRefresher:
             from titan_hcl.logic.events_teacher import EventsTeacherDB
             self._events_teacher_reader = EventsTeacherDB()
         return self._events_teacher_reader.get_stats(self.titan_id)
-
-    def _read_community_engagement(self) -> Optional[dict]:
-        sxg = self._social_x_reader
-        if sxg is None:
-            from titan_hcl.logic.social_x_gateway import SocialXGateway
-            self._social_x_reader = SocialXGateway()
-            sxg = self._social_x_reader
-        if hasattr(sxg, "get_community_engagement_stats"):
-            return sxg.get_community_engagement_stats(
-                is_x_gateway=True, titan_id=self.titan_id)
-        return None
 
 
 # ── The assembler ────────────────────────────────────────────────────
@@ -484,7 +478,7 @@ def assemble_outer_sources(keys: Iterable[str], ctx: OuterSourceContext) -> dict
         out["uptime_seconds"] = time.time() - ctx.start_time
 
     for hk in ("inner_memory_stats", "social_x_gateway_stats",
-               "events_teacher_stats", "community_engagement_stats"):
+               "events_teacher_stats", "felt_lately"):
         if hk in want:
             v = ctx.heavy_stats.get(hk)
             if isinstance(v, dict):

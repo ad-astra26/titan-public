@@ -47,18 +47,17 @@ SOURCE_KEYS: tuple[str, ...] = (
     "soul_health",             # → outer_lower_spirit 5D (sidecar pass-through)
     # Step 3 additions for P3 outer_spirit redesigned dims
     # (2 ports — ~32 stale dims need new inputs).
-    "meta_cgn_stats",          # CHIT[0,3,5,6,7,13] + ANANDA[5,7,9]
-    "cgn_stats",               # CHIT[5,6] + ANANDA[9]
+    "meta_cgn_stats",          # CHIT[0,3,5,6,7,13] + ANANDA[5]
+    "cgn_stats",               # CHIT[5,6]
     "memory_stats",            # CHIT[6] + ANANDA[5]
     "knowledge_graph_stats",   # CHIT[0] world_model_depth (KG node/edge counts)
-    "events_teacher_stats",    # ANANDA[9] discovery_value (felt_experiences_to_action_rate)
     "jailbreak_alerts_stats",  # SAT[3] boundary_enforcement + CHIT[2] threat_discernment
     "output_verifier_stats",   # SAT[3] + CHIT[2] (rejected_24h, violation_events_24h, high_severity)
     "anchor_state",            # SAT[10,13] (consecutive_failures, anchor_count)
     "bus_stats",               # ANANDA[3] system_harmony (1 - dropped/published)
     "expression_translator_stats", # SAT[2] action_sovereignty + CHIT[28] causal_understanding
     "outer_spirit_history_stats",  # SAT[11] env_adapt + CHIT[10/14] + ANANDA[10/11/13]
-    "community_engagement_stats",
+    "felt_lately",             # ANANDA[6] company + ANANDA[8] reach + ANANDA[9] discovery
     "inner_memory_stats",      # for inner_spirit cross-block (deferred to Step 9 but kept here for symmetry)
     "genesis_record_exists",   # SAT[5] origin_anchoring (boot-once filesystem check, bool)
     "world_footprint_extra_counts",  # SAT[7] world_footprint per (arweave_inscriptions + meditation_memos)

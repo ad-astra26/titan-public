@@ -775,13 +775,11 @@ pub fn project_outer_spirit_45d(
     let cgn = lookup_map(map, "cgn_stats");
     let memory_stats_ext = lookup_map(map, "memory_stats");
     let knowledge_graph = lookup_map(map, "knowledge_graph_stats");
-    let events_teacher = lookup_map(map, "events_teacher_stats");
     let jailbreak_alerts = lookup_map(map, "jailbreak_alerts_stats");
     let output_verifier = lookup_map(map, "output_verifier_stats");
     let anchor_state = lookup_map(map, "anchor_state");
     let bus_stats = lookup_map(map, "bus_stats");
     let outer_spirit_history = lookup_map(map, "outer_spirit_history_stats");
-    let community_engagement = lookup_map(map, "community_engagement_stats");
 
     // ── Step 2: Preprocess into derived stats (port of _collect_extended) ──
     // Python: outer_trinity.py:602-697
@@ -1155,52 +1153,10 @@ pub fn project_outer_spirit_45d(
         );
     }
 
-    {
-        let ce = community_engagement.as_ref();
-        let distinct_handles = field_or_default(ce, "distinct_handles_24h", 0.0);
-        let replies_24h = field_or_default(ce, "replies_24h", 0.0);
-        let posts_24h = field_or_default(ce, "posts_24h", 0.0);
-        ananda[6] = safe_clamp(
-            0.4 * (distinct_handles / 5.0).min(1.0)
-                + 0.3 * (replies_24h / 5.0).min(1.0)
-                + 0.3 * (posts_24h / 5.0).min(1.0),
-        );
-    }
-
-    {
-        let ce = community_engagement.as_ref();
-        let reach_norm = field_or_default(ce, "expression_reach_norm", 0.0);
-        let likes_24h = field_or_default(ce, "likes_24h", 0.0);
-        let posts_24h = field_or_default(ce, "posts_24h", 0.0);
-        let distinct_types = field_or_default(ce, "distinct_post_types_24h", 0.0);
-        let norm_likes = (likes_24h / 10.0).min(1.0);
-        let norm_posts = (posts_24h / 5.0).min(1.0);
-        let variousness = 0.5 + 0.5 * (distinct_types / 4.0).min(1.0);
-        ananda[8] =
-            safe_clamp((0.5 * reach_norm + 0.5 * norm_likes + 0.5 * norm_posts) * variousness);
-    }
-
-    // ANANDA[9] discovery_value REDESIGNED:
-    //   0.5*(meta_cgn.knowledge_requests_finalized/max(1, knowledge_requests_emitted))
-    //   + 0.3*felt_experiences_to_action_rate + 0.2*cgn.consolidations_per_day_norm
-    {
-        let mc_finalized: f64 =
-            field_or_default(meta_cgn.as_ref(), "knowledge_requests_finalized", 0.0);
-        let mc_emitted: f64 =
-            field_or_default(meta_cgn.as_ref(), "knowledge_requests_emitted", 0.0);
-        let et_felt_to_action: f64 = field_or_default(
-            events_teacher.as_ref(),
-            "felt_experiences_to_action_rate",
-            0.0,
-        );
-        let cgn_consolidations_norm: f64 =
-            field_or_default(cgn.as_ref(), "consolidations_per_day_norm", 0.0);
-        ananda[9] = safe_clamp(
-            0.5 * (mc_finalized / mc_emitted.max(1.0))
-                + 0.3 * et_felt_to_action
-                + 0.2 * cgn_consolidations_norm,
-        );
-    }
+    let felt_lately = lookup_map(map, "felt_lately");
+    ananda[6] = safe_clamp(field_or_default(felt_lately.as_ref(), "company", 0.0));
+    ananda[8] = safe_clamp(field_or_default(felt_lately.as_ref(), "reach", 0.0));
+    ananda[9] = safe_clamp(field_or_default(felt_lately.as_ref(), "discovery", 0.0));
 
     // ANANDA[13] resource_appreciation REDESIGNED:
     //   min(1, outputs_per_hour / max(1, agency.llm_calls_this_hour))
@@ -2237,6 +2193,29 @@ mod tests {
             let spirit =
                 project_outer_spirit_45d(&bytes, [0.5_f32; 5], [0.5_f32; 15], [0.5; 45]).unwrap();
             assert!((spirit[37] - expected).abs() < 1e-6, "{}", spirit[37]);
+        }
+    }
+
+    #[test]
+    fn project_45d_company_reach_and_discovery_come_as_they_are_told() {
+        use rmpv::Value;
+        let told: Vec<(Value, Value)> = [("company", 0.3), ("reach", 0.6), ("discovery", 0.9)]
+            .iter()
+            .map(|(name, v)| (Value::String((*name).into()), Value::F64(*v)))
+            .collect();
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(
+            &mut bytes,
+            &Value::Map(vec![(
+                Value::String("felt_lately".into()),
+                Value::Map(told),
+            )]),
+        )
+        .unwrap();
+        let spirit =
+            project_outer_spirit_45d(&bytes, [0.5_f32; 5], [0.5_f32; 15], [0.5; 45]).unwrap();
+        for (place, expected) in [(36, 0.3_f32), (38, 0.6), (39, 0.9)] {
+            assert!((spirit[place] - expected).abs() < 1e-6, "{}", spirit[place]);
         }
     }
 

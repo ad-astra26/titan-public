@@ -456,19 +456,9 @@ class TestOuterSpiritPhase2Formulas:
         expected_flow = 0.5 * 0.8 * 0.5 * expected_surrender
         assert abs(v[44] - expected_flow) < 1e-6
 
-    def test_ananda36_community_connection_normalized(self):
-        # tensor: min(1, new_connections_per_window / 5.0)
-        v = self._build(soc={"new_connections_per_window": 3})
-        # 3/5 = 0.6
-        assert abs(v[36] - 0.6) < 1e-6
-
-    def test_ananda36_saturates_at_5(self):
-        v = self._build(soc={"new_connections_per_window": 20})
-        assert v[36] == 1.0
-
-    def test_ananda38_expression_reach_passthrough(self):
-        v = self._build(soc={"creative_engagement": 0.42})
-        assert abs(v[38] - 0.42) < 1e-6
+    def test_ananda_company_reach_and_discovery_passthrough(self):
+        v = self._build(soc={"company": 0.6, "reach": 0.42, "discovery": 0.2})
+        assert v[36] == pytest.approx(0.6) and v[38] == pytest.approx(0.42) and v[39] == pytest.approx(0.2)
 
 
 # ─────────────────────────────────────────────────────────────────────

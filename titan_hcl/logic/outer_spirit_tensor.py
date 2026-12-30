@@ -411,31 +411,11 @@ def _collect_ananda(spirit, body, mind, acts, crea, guard, soc, mem, hlvl,
         + 0.2 * _clamp(mem_growth.get("directive_alignment", 0.5))
     )
 
-    # [6] Community connection — (needs new x_handles delta tracking).
-    new_connections = soc.get("new_connections_per_window", 0)
-    ananda[6] = _clamp(min(1.0, new_connections / 5.0))
+    # [6] [8] [9] Company, reach and discovery (felt_lately.py).
+    ananda[6], ananda[8], ananda[9] = (_clamp(float(soc.get(name, 0.0) or 0.0)) for name in ("company", "reach", "discovery"))
 
     # [7] Capability growth: his joy of growing (language_pipeline._joy_of_growing).
     ananda[7] = _clamp(float(lang.get("growth_share", 0.0) or 0.0))
-
-    # [8] Expression reach — (engagement aggregation).
-    ananda[8] = _clamp(soc.get("creative_engagement", 0.5))
-
-    # [9] Discovery value — REDESIGNED.
-    knowledge_requests_emitted = float(mcgn.get("knowledge_requests_emitted", 0) or 0)
-    knowledge_requests_finalized = float(mcgn.get("knowledge_requests_finalized", 0) or 0)
-    if knowledge_requests_emitted > 0:
-        kr_finalized_ratio = knowledge_requests_finalized / knowledge_requests_emitted
-    else:
-        kr_finalized_ratio = 0.5  # No requests yet — neutral
-    felt_to_action = float(dlt.get("felt_experiences_to_action_rate", 0.5) or 0.5)
-    cgn_consolidations = float(cgn_s.get("consolidations", 0) or 0)
-    cgn_per_day_norm = min(1.0, cgn_consolidations / 5.0)
-    ananda[9] = _clamp(
-        0.5 * _clamp(kr_finalized_ratio)
-        + 0.3 * _clamp(felt_to_action)
-        + 0.2 * cgn_per_day_norm
-    )
 
     ananda[10] = _clamp(hist.get("rest_performance_floor", 0.5))
 

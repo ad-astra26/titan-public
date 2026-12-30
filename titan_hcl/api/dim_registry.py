@@ -211,7 +211,7 @@ _BLOCK_INPUT_NAMES: dict[str, list[str]] = {
         "meta_cgn_stats", "language_stats", "memory_growth_metrics",
         "knowledge_graph_stats", "inner_memory_stats", "jailbreak_alerts_stats",
         "output_verifier_stats", "world_footprint_inputs", "deltas_24h",
-        "llm_calls_this_hour",
+        "llm_calls_this_hour", "felt_lately",
     ],
 }
 
@@ -263,18 +263,18 @@ _BLOCK_INPUT_TO_DIM_INDICES: dict[str, dict[str, set[int]]] = {
         "solana_stats":           {13},
         "world_footprint_inputs": {7},
         "assessment_stats":       {11, 40},
-        "memory_growth_metrics":  {6, 21, 37},
+        "memory_growth_metrics":  {6, 21},
         # CHIT subset
         "cgn_stats":              {15, 21, 28},
         "knowledge_graph_stats":  {15},
         "output_verifier_stats":  {17},
-        "language_stats":         {22},
+        "language_stats":         {22, 37},
         "memory_stats":           {25},
         "deltas_24h":             {26},
         "history":                {29},
         # ANANDA subset
         "creative_stats":         {32},
-        "social_stats":           {36, 38},
+        "felt_lately":            {36, 38, 39},
         "hormone_levels":         {14, 43},
     },
 }
