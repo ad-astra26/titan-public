@@ -20,8 +20,9 @@ def _sounds():
 @pytest.mark.parametrize("name", list(_sounds()))
 def test_what_he_hears_is_the_same_as_before(name):
     window = _sounds()[name][:RATE]
-    direct = np.correlate(window, window, mode="full")[len(window) - 1:]
-    before = min(1.0, max(0.0, np.max(direct[RATE // 2000:min(len(direct) - 1, RATE // 50) + 1]) / (direct[0] + 1e-10)))
+    # What `np.correlate` gives, for the lags that count, one plain sum each: on a busy box the call itself took minutes here too.
+    direct = [np.sum(window[lag:] * window[:len(window) - lag]) for lag in (0, *range(RATE // 2000, min(len(window) - 1, RATE // 50) + 1))]
+    before = min(1.0, max(0.0, max(direct[1:]) / (direct[0] + 1e-10)))
     assert AudioPerception._harmonic_ratio(_sounds()[name], RATE) == pytest.approx(before, abs=1e-9)
 
 
