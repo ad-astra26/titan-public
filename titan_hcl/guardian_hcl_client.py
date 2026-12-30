@@ -26,6 +26,9 @@ from titan_hcl.bus import (
 )
 from titan_hcl._phase_c_constants import MODULE_RELOAD_DEFAULT_TIMEOUT_S
 
+# Loading the code, the old one's save and end, the new one's start: each has its own limit in the orchestrator.
+MODULE_RESTART_ANSWER_LIMIT_S = 120.0
+
 logger = logging.getLogger(__name__)
 
 
@@ -142,17 +145,32 @@ class GuardianHCLClient:
         ))
         return True
 
-    def restart_module(self, name: str, reason: str = "requested", **kwargs) -> bool:
-        payload = {"name": name, "reason": reason}
-        # msgpack-safe kwargs only (primitives + nested dicts/lists/strings)
-        for k, v in kwargs.items():
-            if isinstance(v, (str, int, float, bool, type(None), dict, list, tuple)):
-                payload[k] = v
+    def restart_module(self, name: str, reason: str = "requested",
+                       timeout: float = MODULE_RESTART_ANSWER_LIMIT_S) -> dict:
+        """Ask for a restart and wait for its end: {ok, module, status, reason, new_pid, …}."""
+        swap_id = uuid.uuid4().hex
         self._bus.publish(make_msg(
             MODULE_RESTART_REQUEST, src="titan_hcl", dst="guardian_hcl_lifecycle",
-            payload=payload,
+            payload={"name": name, "reason": reason, "swap_id": swap_id},
         ))
-        return True
+        end = self._wait_for_the_end(name, swap_id, timeout) or {
+            "status": "timeout", "reason": f"no_answer_in_{timeout:.0f}s", "new_pid": 0}
+        return {**end, "module": name, "ok": end["status"] == "ready"}
+
+    def _wait_for_the_end(self, name: str, swap_id: str, timeout: float) -> Optional[dict]:
+        """How the exchange with this number ended, from reload_status.bin; None after the timeout."""
+        reader = self._ensure_reload_status_reader()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if reader is not None:
+                try:
+                    entry = reader.read_swap(name, swap_id)
+                except Exception:  # noqa: BLE001
+                    entry = None
+                if entry is not None and entry.is_terminal:
+                    return entry.as_result_dict()
+            time.sleep(0.1)
+        return None
 
     async def reload_module(self, name: str,
                             timeout: float = MODULE_RELOAD_DEFAULT_TIMEOUT_S,
@@ -172,25 +190,9 @@ class GuardianHCLClient:
             payload=payload,
         ))
 
-        reader = self._ensure_reload_status_reader()
         t0 = time.time()
-        deadline = t0 + timeout
-
-        def _poll_terminal() -> Optional[dict]:
-            # Poll the SHM ring for OUR swap_id reaching a terminal status.
-            while time.time() < deadline:
-                if reader is not None:
-                    try:
-                        entry = reader.read_swap(name, swap_id)
-                    except Exception:  # noqa: BLE001
-                        entry = None
-                    if entry is not None and entry.is_terminal:
-                        return entry.as_result_dict()
-                time.sleep(0.1)
-            return None
-
         result = await asyncio.get_event_loop().run_in_executor(
-            None, _poll_terminal)
+            None, self._wait_for_the_end, name, swap_id, timeout)
         if result is not None:
             return result
         return {"status": "timeout", "name": name,

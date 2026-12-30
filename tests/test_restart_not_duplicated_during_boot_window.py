@@ -26,7 +26,7 @@ def _orch() -> Orchestrator:
 def _no_real_spawn(o: Orchestrator) -> list:
     """Record restart() calls instead of spawning a real process."""
     calls: list = []
-    o.restart = lambda name, reason="requested": (calls.append((name, reason)) or True)
+    o._restart = lambda name, reason: calls.append((name, reason))
     return calls
 
 

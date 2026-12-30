@@ -61,19 +61,18 @@ def test_stop_forwards_with_reason(bus_and_client):
     assert msg["payload"]["reason"] == "rebalance"
 
 
-def test_restart_forwards_kwargs(bus_and_client):
+def test_restart_is_asked_with_a_number_and_says_when_nobody_answers(bus_and_client):
     bus, client = bus_and_client
     queue = bus.subscribe(
         "guardian_hcl_lifecycle",
         types=[MODULE_RESTART_REQUEST],
         reply_only=True,
     )
-    client.restart_module("spirit", reason="hot_reload", force=True, attempt=2)
+    end = client.restart_module("spirit", reason="hot_reload", timeout=0.3)
     msg = _wait_for_msg(queue, MODULE_RESTART_REQUEST, "spirit", timeout=1.0)
     assert msg is not None
-    assert msg["payload"]["reason"] == "hot_reload"
-    assert msg["payload"]["force"] is True
-    assert msg["payload"]["attempt"] == 2
+    assert msg["payload"]["reason"] == "hot_reload" and msg["payload"]["swap_id"]
+    assert end["ok"] is False and end["status"] == "timeout"
 
 
 def test_register_raises(bus_and_client):

@@ -4033,9 +4033,12 @@ _RESTART_MODULE_ALLOWLIST = {
 }
 
 
+_RESTART_AUDIT_LOG = "/tmp/titan_restart_audit.log"
+
+
 async def post_v4_restart_module(name: str, request: Request,
                                  spawn: bool = Query(False)):
-    """Hot-restart a single Guardian-managed module without taking down titan_hcl."""
+    """Restart one module; the answer comes when the new process runs, with its number."""
     try:
         if name not in _RESTART_MODULE_ALLOWLIST:
             return _error(
@@ -4052,9 +4055,8 @@ async def post_v4_restart_module(name: str, request: Request,
         import datetime as _dt
         ts_utc = _dt.datetime.now(_dt.timezone.utc).strftime(
             "%Y-%m-%d %H:%M:%S UTC")
-        audit_path = "/tmp/titan_restart_audit.log"
         try:
-            with open(audit_path, "a") as f:
+            with open(_RESTART_AUDIT_LOG, "a") as f:
                 f.write(f"[{ts_utc}] restart-module name={name} "
                         f"reason={reason!r} spawn={spawn} src=api\n")
         except Exception as _audit_err:
@@ -4064,46 +4066,31 @@ async def post_v4_restart_module(name: str, request: Request,
         chat_bridge_bus = getattr(request.app.state, "chat_bridge_bus", None)
         if chat_bridge_bus is None:
             return _error("chat_bridge_bus not bound (api_subprocess required)")
+        from titan_hcl.guardian_hcl_client import MODULE_RESTART_ANSWER_LIMIT_S
+        limit = MODULE_RESTART_ANSWER_LIMIT_S + 10.0  # so that the main program's own answer arrives first
         try:
             reply = await chat_bridge_bus.request_async(
                 "api", "guardian",
-                {"action": "restart_module", "payload": {
-                    "name": name, "reason": reason,
-                    "start_method": ("spawn" if spawn else None),
-                }},
-                timeout=60.0,
+                {"action": "restart_module", "payload": {"name": name, "reason": reason}},
+                timeout=limit,
             )
         except Exception as e:
             return _error(f"guardian RPC failed: {e}")
         if reply is None:
-            return _error("guardian RPC timeout (60s)")
-        # Defend against a non-dict payload (older parent that returned a bare
-        # bool from restart_module → "'bool' object has no attribute 'get'").
-        _payload = reply.get("payload") if isinstance(reply, dict) else None
-        result_dict = _payload if isinstance(_payload, dict) else {
-            "ok": bool(_payload), "process_alive": bool(_payload)}
-
-        # The handler already did the post-restart liveness check; trust its values.
-        result = {
-            "module": name,
-            "restart_initiated": bool(result_dict.get("ok", False)),
-            "process_alive": bool(result_dict.get("process_alive", False)),
-            "spawn_override": bool(spawn),
-            "start_method_used": result_dict.get("start_method_used"),
-            "audit_log": audit_path,
-            "reason": reason,
-        }
-        if result_dict.get("error"):
-            result["error"] = result_dict["error"]
-        # Append result to audit log
+            return _error(f"guardian RPC timeout ({limit:.0f}s)")
+        end = reply.get("payload") or {}
+        ok, pid = bool(end.get("ok")), int(end.get("new_pid") or 0)
+        why = end.get("reason") or end.get("error")
         try:
-            with open(audit_path, "a") as f:
-                f.write(f"[{ts_utc}] restart-module result name={name} "
-                        f"initiated={result['restart_initiated']} "
-                        f"alive={result['process_alive']} spawn={spawn}\n")
-        except Exception:
-            pass
-        return _ok(result)
+            with open(_RESTART_AUDIT_LOG, "a") as f:
+                f.write(f"[{ts_utc}] restart-module result name={name} ok={ok} pid={pid} why={why}\n")
+        except Exception as _audit_err:
+            logger.warning("[Dashboard] Audit log write failed: %s", _audit_err)
+        if not ok:
+            return _error(f"'{name}' was not restarted: {why}" if not pid
+                          else f"'{name}' has a new process ({pid}), which does not run yet: {why}")
+        return _ok({"module": name, "restart_initiated": True, "process_alive": True, "pid": pid,
+                    "took_ms": end.get("total_elapsed_ms"), "audit_log": _RESTART_AUDIT_LOG, "reason": reason})
     except Exception as e:
         logger.error("[Dashboard] /v4/admin/restart-module error: %s", e)
         return _error(str(e))
@@ -4138,9 +4125,8 @@ async def post_v4_reload_module(name: str, request: Request):
         import datetime as _dt
         ts_utc = _dt.datetime.now(_dt.timezone.utc).strftime(
             "%Y-%m-%d %H:%M:%S UTC")
-        audit_path = "/tmp/titan_restart_audit.log"
         try:
-            with open(audit_path, "a") as f:
+            with open(_RESTART_AUDIT_LOG, "a") as f:
                 f.write(f"[{ts_utc}] reload-module name={name} "
                         f"new_path={new_module_path!r} "
                         f"timeout={timeout_s} src=api\n")
@@ -4173,7 +4159,7 @@ async def post_v4_reload_module(name: str, request: Request):
         result = reply.get("payload", {}) if isinstance(reply, dict) else {}
         # Append result to audit log
         try:
-            with open(audit_path, "a") as f:
+            with open(_RESTART_AUDIT_LOG, "a") as f:
                 f.write(f"[{ts_utc}] reload-module result name={name} "
                         f"status={result.get('status')} "
                         f"reason={result.get('reason')} "

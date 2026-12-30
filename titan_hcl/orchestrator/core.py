@@ -604,12 +604,21 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             # Cleanup
             self._cleanup_module(name)
 
-    def restart_async(self, name: str, reason: str = "requested"):
+    def restart_async(self, name: str, reason: str = "requested", swap_id: str | None = None):
         """"""
+        began = time.time()
+
+        def _tell(status: str, why: str | None, new_pid: int = 0) -> None:
+            # Whoever asked with a number of their own (`GuardianHCLClient.restart_module`) reads the
+            # end of it in reload_status.bin; the supervisor asks without one.
+            if swap_id:
+                self._write_reload_status(swap_id, name, status, why, began, new_pid=new_pid)
+
         info = self._modules.get(name)
         if info is not None and info.reload_in_flight:
             logger.debug(
                 "[Guardian] restart_async('%s', reason=%s) skipped — reload in flight", name, reason)
+            _tell("failed", "already_under_way")
             return None
         if info is not None and info.state == ModuleState.STARTING:
             _booting_for = time.time() - float(info.start_time or 0.0)
@@ -622,18 +631,30 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                     "a fault. Bounded by probe_wait_timeout=%.0fs.",
                     name, reason, _booting_for, info.pid,
                     self._probe_wait_timeout_s)
+                _tell("failed", "already_under_way")
                 return None
         with self._restart_lock:
             if name in self._restarts_in_flight:
                 logger.debug(
                     "[Guardian] restart_async('%s', reason=%s) skipped — "
                     "already in flight", name, reason)
+                _tell("failed", "already_under_way")
                 return None
             self._restarts_in_flight.add(name)
 
         def _run() -> bool:
             try:
-                return self.restart(name, reason=reason)
+                why = self._restart(name, reason)
+                if why is None and swap_id:
+                    pid = self._modules[name].pid
+                    runs = self._wait_for_reload_running(name, pid, self._probe_wait_timeout_s)
+                    _tell("ready" if runs else "failed", None if runs else "not_running_yet", pid)
+                elif why is not None:
+                    _tell("failed", why)
+                return why is None
+            except Exception as e:
+                _tell("failed", f"{type(e).__name__}: {e}")
+                raise
             finally:
                 with self._restart_lock:
                     self._restarts_in_flight.discard(name)
@@ -641,14 +662,18 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         return self._restart_executor.submit(_run)
 
     def restart(self, name: str, reason: str = "requested") -> bool:
-        """Exchange a module for a fresh one, with sliding-window restart limit."""
+        """Exchange a module for a fresh one. True when the new process is the module now."""
+        return self._restart(name, reason) is None
+
+    def _restart(self, name: str, reason: str) -> Optional[str]:
+        """None, or why nothing was restarted."""
         with self._module_lock:
             info = self._modules.get(name)
             if not info:
-                return False
+                return "unknown_module"
             if info.reload_in_flight:
                 logger.info("[Guardian] restart('%s', reason=%s) skipped — it is being exchanged already", name, reason)
-                return False
+                return "already_under_way"
 
             now = time.time()
 
@@ -710,7 +735,7 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                         except Exception as e:  # noqa: BLE001 — alert never crashes restart
                             logger.debug(
                                 "[Guardian] dep-block Maker alert failed: %s", e)
-                    return False
+                    return "waits_for_another_module"
                 # All critical deps OK — clear blocked state if previously set.
                 if info.blocked_dependency is not None:
                     self.bus.publish(make_msg(
@@ -733,7 +758,7 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                     "(%.0fs/%.0fs uptime) — not counted toward escalation, letting "
                     "it finish booting", name, reason,
                     now - info.start_time, self._boot_grace_seconds)
-                return False
+                return "still_starting"
 
             if (info.last_restart > 0.0
                     and (now - info.last_restart) > self._sustained_uptime_reset
@@ -751,7 +776,7 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
 
             if len(info.restart_timestamps) >= self._max_restarts_in_window:
                 self._handle_escalation(name, info, reason, now)
-                return False
+                return "too_many_restarts"
 
             sup_reason = self._reason_string_to_canonical(reason)
             info.reason_buffer.append(ReasonRecord.make(
@@ -773,7 +798,7 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
             if since_last < backoff:
                 logger.debug("[Guardian] Module '%s' restart backoff (%.1fs remaining)",
                              name, backoff - since_last)
-                return False
+                return "too_soon_after_the_last"
 
             info.reload_in_flight = True
             info.restart_timestamps.append(now)
@@ -782,14 +807,13 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         try:
             if info.process is not None and info.process.is_alive():
                 stays = self._exchange(info, reason=f"restart:{reason}", limit_s=MODULE_LOAD_LIMIT_S)
-                ok = stays is None
             else:
                 with self._module_lock:
                     self.stop(name, reason=f"restart:{reason}")
-                    ok = self.start(name)
+                    stays = None if self.start(name) else "not_started"
         finally:
             info.reload_in_flight = False
-        if ok:
+        if stays is None:
             # emit SUPERVISION_CHILD_RESTARTED on success.
             self.bus.publish(make_msg(
                 SUPERVISION_CHILD_RESTARTED, "guardian", "kernel", {
@@ -799,7 +823,7 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                     "reason": sup_reason.value,
                     "ts": time.time(),
                 }))
-        return ok
+        return stays
 
     def restart_module(self, name: str, reason: str = "requested",
                        start_method: str | None = None) -> dict:

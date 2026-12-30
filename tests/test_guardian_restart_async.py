@@ -26,13 +26,13 @@ def test_restart_async_returns_future_for_known_module():
     g = Guardian(DivineBus())
     g.register(_spec("test_worker"))
     # Mock restart so we don't try to actually spawn anything
-    g.restart = MagicMock(return_value=True)
+    g._restart = MagicMock(return_value=None)
 
     fut = g.restart_async("test_worker", reason="unit_test")
     assert fut is not None, "restart_async should return a Future for known module"
     # Wait for completion
     assert fut.result(timeout=2.0) is True
-    g.restart.assert_called_once_with("test_worker", reason="unit_test")
+    g._restart.assert_called_once_with("test_worker", "unit_test")
     g.stop_all()
 
 
@@ -50,9 +50,9 @@ def test_restart_async_idempotent_returns_none_when_in_flight():
     def slow_restart(name, reason="x"):
         call_count[0] += 1
         blocker.wait(timeout=2.0)
-        return True
+        return None
 
-    g.restart = slow_restart
+    g._restart = slow_restart
 
     fut1 = g.restart_async("slow_worker", reason="first")
     assert fut1 is not None
@@ -84,7 +84,7 @@ def test_restart_async_clears_in_flight_on_exception():
     def buggy_restart(name, reason="x"):
         raise RuntimeError("simulated crash inside restart()")
 
-    g.restart = buggy_restart
+    g._restart = buggy_restart
 
     fut = g.restart_async("crashy", reason="first")
     # Wait for the future to complete (with exception)
@@ -95,7 +95,7 @@ def test_restart_async_clears_in_flight_on_exception():
     assert "crashy" not in g._restarts_in_flight
 
     # Subsequent submit must work
-    g.restart = MagicMock(return_value=True)
+    g._restart = MagicMock(return_value=None)
     fut2 = g.restart_async("crashy", reason="second")
     assert fut2 is not None
     fut2.result(timeout=2.0)
@@ -121,9 +121,9 @@ def test_concurrent_restart_async_for_different_modules():
             enter_event.set()
         # Block until released
         release_event.wait(timeout=5.0)
-        return True
+        return None
 
-    g.restart = slow_concurrent_restart
+    g._restart = slow_concurrent_restart
 
     futures = [g.restart_async(n, reason="parallel") for n in ["a", "b", "c", "d"]]
     assert all(f is not None for f in futures)
@@ -184,7 +184,7 @@ def test_stop_all_shuts_down_restart_executor():
     """stop_all() must shut down the restart executor so threads don't leak across kernel restarts."""
     g = Guardian(DivineBus())
     g.register(_spec("x"))
-    g.restart = MagicMock(return_value=True)
+    g._restart = MagicMock(return_value=None)
 
     g.restart_async("x", reason="test")
     time.sleep(0.05)

@@ -693,20 +693,9 @@ class TitanHCL:
             if action == "restart_module":
                 name = inner.get("name")
                 reason = inner.get("reason", "bus request")
-                start_method = inner.get("start_method")
-                # Off-load to executor — Guardian.restart_module() blocks
-                # in stop() + start() (worker SIGTERM + new spawn). Keep
-                # the asyncio loop free for concurrent admin requests.
-                _r = await asyncio.get_event_loop().run_in_executor(
-                    None, lambda: self.guardian.restart_module(
-                        name=name, reason=reason,
-                        start_method=start_method))
-                result = _r if isinstance(_r, dict) else {
-                    "ok": bool(_r),
-                    "module": name,
-                    "process_alive": bool(_r),
-                    "start_method_used": start_method or "default",
-                }
+                # It waits until the new process runs, so not on the event loop.
+                result = await asyncio.get_event_loop().run_in_executor(
+                    None, lambda: self.guardian.restart_module(name, reason=reason))
             elif action == "start_module":
                 name = inner.get("name")
                 ok = await asyncio.get_event_loop().run_in_executor(

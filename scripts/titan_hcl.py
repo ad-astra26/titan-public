@@ -254,6 +254,7 @@ def _start_lifecycle_subscriber(bus, orchestrator, stop_event):
                     orchestrator.restart_async(
                         name,
                         reason=payload.get("reason", "requested"),
+                        swap_id=payload.get("swap_id"),
                     )
                 elif mtype == MODULE_RELOAD_REQUEST:
                     orchestrator._dispatch_reload_request(msg)
