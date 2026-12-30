@@ -12,6 +12,8 @@ from typing import Any, Optional
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
+from titan_hcl.api.shm_reader_bank import ShmReaderBank
+from titan_hcl.logic.calling_company import CallingCompany
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +25,7 @@ _HEARTBEAT_INTERVAL_S = 10.0            # MODULE_HEARTBEAT_INTERVAL_S
 _POLL_INTERVAL_S = 0.2                  # recv loop poll cadence
 _SHM_PUBLISH_INTERVAL_S = 1.0           # expression_composites_state.bin 1 Hz
 _STATE_CHECKPOINT_INTERVAL_S = 300.0   # periodic edge_detector disk checkpoint
+_COMPANY_INTERVAL_S = 60.0              # who has come, and does he call
 _STATS_NOTIFY_INTERVAL_S = 5.0          # EXPRESSION_COMPOSITES_UPDATED bus notify cadence
 
 _EVALUATE_ALL_INTERVAL_S = 5.0
@@ -189,6 +192,36 @@ class _CompositeMetaCgnEdgeHolder:
 # ── evaluate_all + per-fire processing ─────────────────────────────────
 
 
+_REWARDED_PROGRAM = {"ART": "CREATIVITY", "MUSIC": "CREATIVITY", "SOCIAL": "EMPATHY", "KIN_SENSE": "EMPATHY", "LONGING": "EMPATHY"}
+
+
+def _pays(composite: str, urge: float, consumption: dict, send_queue, name: str, consume_overlay: dict | None = None) -> None:
+    """What drove him is used up, and the program behind it is rewarded."""
+    if consumption:
+        _send_msg(send_queue, bus.HORMONE_CONSUME, name, "all", {"consumption": consumption, "composite": composite, "src": name, "ts": time.time()})
+        # Until the owner's levels have dropped, the price is taken off here by the same share he will take, and given back when the drop is seen.
+        if consume_overlay is not None and composite != "SPEAK":
+            under_way, levels = consume_overlay.setdefault("consumed", {}), consume_overlay.get("prev_shm", {})
+            for hormone, amount in consumption.items():
+                level = float(levels.get(hormone, 0.0))
+                under_way[hormone] = under_way.get(hormone, 0.0) + level * min(1.0, float(amount) / max(0.01, level + 0.1))
+    program = _REWARDED_PROGRAM.get(composite)
+    if program and urge > 0:
+        _send_msg(send_queue, bus.NS_REWARD, name, "all", {"reward": min(1.0, urge), "program": program, "source": f"composite.{composite.lower()}", "ts": time.time()})
+
+
+def _look_for_company(calling: CallingCompany, send_queue, name: str, *, asleep: bool, meditating: bool, consume_overlay: dict | None = None) -> None:
+    """Once a minute: does he call, and has somebody come? Then the wish is over, and he pays for it."""
+    came = calling.look(time.time(), held_back=asleep or meditating)
+    if came is None:
+        return
+    logger.info("[ExpressionWorker] his longing is fulfilled: %s came after %.0f min%s", came.who, (came.at - came.wish) / 60, "" if came.called else ", uncalled")
+    _pays("LONGING", came.urge, came.consumption, send_queue, name, consume_overlay)
+    # To the record alone: no act of his has ended, somebody else has come.
+    _send_msg(send_queue, bus.ACTION_RESULT, name, "emot_cgn", {
+        "wish": came.wish, "drive": "LONGING", "urge": came.urge, "because": came.called, "success": True, "helper": came.who, "ts": came.at})
+
+
 def _drive_evaluate_all(
     expression_manager,
     hormone_levels: dict[str, float],
@@ -200,6 +233,7 @@ def _drive_evaluate_all(
     developmental_age: int = 0,
     dream_state_gates_fire: bool = False,
     consume_overlay: dict | None = None,
+    calling: CallingCompany | None = None,
 ) -> dict:
     """Drive ExpressionManager.evaluate_all + per-fire bus emissions (EXPRESSION_FIRED + NS_REWARD + META_CGN_SIGNAL
     + SOCIAL_CATALYST(strong_composition)).
@@ -241,6 +275,9 @@ def _drive_evaluate_all(
         speak = expression_manager.composites.get("SPEAK")
         if speak is not None:
             speak.rest_fade_per_s = float(get_params("expression_composites").get("speak_rest_fade_per_s", 0.0014))
+        longing = expression_manager.composites.get("LONGING")
+        if longing is not None and calling is not None:
+            longing.waiting = calling.waits
         tier2_fired = expression_manager.evaluate_all(
             hormone_levels,
             vocabulary_confidence=vocabulary_confidence,
@@ -264,6 +301,9 @@ def _drive_evaluate_all(
                 "helper": tf.get("action_helper", ""),
                 "ts": time.time(),
             }
+            waits = composite_name == "LONGING" and calling is not None
+            if waits and not calling.opens(ef_payload["ts"], urge, tf.get("consumption", {}) or {}):
+                continue
             _send_msg(send_queue, bus.EXPRESSION_FIRED, name, "all",
                       ef_payload)
             # TimeChain explicit dst — dst=all may not reach
@@ -271,21 +311,9 @@ def _drive_evaluate_all(
             _send_msg(send_queue, bus.EXPRESSION_FIRED, name, "timechain",
                       ef_payload)
 
-            _consumption = tf.get("consumption", {}) or {}
-            if _consumption:
-                _send_msg(send_queue, bus.HORMONE_CONSUME, name, "all", {
-                    "consumption": _consumption,
-                    "composite": composite_name,
-                    "src": name,
-                    "ts": time.time(),
-                })
-                if consume_overlay is not None and composite_name != "SPEAK":
-                    _ov = consume_overlay.setdefault("consumed", {})
-                    _raw_shm = consume_overlay.get("prev_shm", {})
-                    for _h, _amt in _consumption.items():
-                        _raw = float(_raw_shm.get(_h, 0.0))
-                        _frac = min(1.0, float(_amt) / max(0.01, _raw + 0.1))
-                        _ov[_h] = _ov.get(_h, 0.0) + _raw * _frac
+            # Its price. LONGING is paid for when somebody has come (`_look_for_company`).
+            if not waits:
+                _pays(composite_name, urge, tf.get("consumption", {}) or {}, send_queue, name, consume_overlay)
 
             # 1c) SPEAK — cognitive_worker's next epoch asks language_worker for the sentence.
             if composite_name == "SPEAK":
@@ -297,24 +325,9 @@ def _drive_evaluate_all(
                 })
                 logger.info("[EXPRESSION.SPEAK] FIRED — urge=%.3f", urge)
 
-            # 2) NS_REWARD — cognitive_worker subscribes and calls
-            #    record_outcome on its NeuralNervousSystem instance.
-            ce_program = None
-            if composite_name in ("ART", "MUSIC"):
-                ce_program = "CREATIVITY"
-            elif composite_name in ("SOCIAL", "KIN_SENSE", "LONGING"):
-                ce_program = "EMPATHY"
+            ce_program = _REWARDED_PROGRAM.get(composite_name)
             if ce_program and urge > 0:
-                ns_reward_payload = {
-                    "reward": min(1.0, urge),
-                    "program": ce_program,
-                    "source": f"composite.{composite_name.lower()}",
-                    "ts": time.time(),
-                }
-                _send_msg(send_queue, bus.NS_REWARD, name, "all",
-                          ns_reward_payload)
-
-                # 3) META_CGN_SIGNAL — emit_meta_cgn_signal helper handles
+                # 2) META_CGN_SIGNAL — emit_meta_cgn_signal helper handles
                 #    the bus emission; EdgeDetector gates on intensity
                 #    crossing.
                 try:
@@ -540,12 +553,15 @@ def expression_worker_main(recv_queue, send_queue, name: str,
         })
 
     _consume_overlay: dict = {}
+    calling = CallingCompany()
+    bank = ShmReaderBank(titan_id=titan_id)
     _periodic_stop = threading.Event()
 
     def _periodic_publish_loop():
         last_shm = 0.0
         last_stats_notify = 0.0
         last_evaluate = 0.0
+        last_look = 0.0
         while not _periodic_stop.is_set():
             try:
                 now = time.time()
@@ -569,15 +585,21 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                         developmental_age=_developmental_age,
                         dream_state_gates_fire=_dream_active,
                         consume_overlay=_consume_overlay,
+                        calling=calling,
                     )
                     last_evaluate = now
+                if now - last_look > _COMPANY_INTERVAL_S:
+                    last_look = now
+                    meditation = (bank.read_meditation_state() or {}).get("tracker") or {}
+                    _look_for_company(calling, send_queue, name, asleep=_dream_active, meditating=bool(meditation.get("in_meditation")),
+                                      consume_overlay=_consume_overlay)
                 # 2) 1Hz SHM publish — composite-ledger snapshot.
                 if state_publisher is not None and \
                         now - last_shm > _SHM_PUBLISH_INTERVAL_S:
                     try:
                         state_publisher.publish(
                             None, expression_manager,
-                            translator_stats=_translator_stats_cache)
+                            translator_stats=_translator_stats_cache, calls=calling.calls)
                     except Exception as _shmerr:
                         logger.warning(
                             "[ExpressionWorker] state publish raised: %s",
@@ -712,6 +734,7 @@ def expression_worker_main(recv_queue, send_queue, name: str,
                 developmental_age=_developmental_age,
                 dream_state_gates_fire=_dream_active,
                 consume_overlay=_consume_overlay,
+                calling=calling,
             )
 
             continue

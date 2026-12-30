@@ -58,12 +58,14 @@ class ExpressionStatePublisher:
         translator: Any,
         manager: Optional[Any] = None,
         translator_stats: Optional[dict] = None,
+        calls: str = "",
     ) -> None:
         """Compute payload from translator + (optional) manager and write to expression_state.bin. Cold-boot safe — if
         translator is None or missing expected methods, publish stub payload.
         """
         self._publish_count += 1
         payload = self._compute_payload(translator, manager, translator_stats)
+        payload["calls"] = calls
         self._write(payload)
 
         if self._publish_count in _HEARTBEAT_TICKS:

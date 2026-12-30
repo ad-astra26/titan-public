@@ -162,13 +162,13 @@ class FeltRecord:
             end = ("done" if it.get("success") else "failed", it.get("helper"), it.get("ts"))
             imbalance = it.get("asked_by")
             if it.get("wish"):
-                lines.append((it["wish"], it["drive"], None, it.get("urge"), *end))
+                lines.append((it["wish"], it["drive"], json.dumps(it["because"]) if it.get("because") else None, it.get("urge"), *end))
             elif imbalance:
                 lines.append((imbalance["at"], f"{imbalance['layer']} out of balance", json.dumps(imbalance["dims"]), imbalance["urgency"], *end))
         if lines:
             with closing(self._open()) as c, c:      # an act can be told of before its wish: whichever comes second completes the line
                 c.executemany("""INSERT INTO wishes VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (at, asked_by) DO UPDATE SET
-                    became = COALESCE(excluded.became, became), act = COALESCE(excluded.act, act), ended = COALESCE(excluded.ended, ended)""", lines)
+                    became = COALESCE(excluded.became, became), because = COALESCE(excluded.because, because), act = COALESCE(excluded.act, act), ended = COALESCE(excluded.ended, ended)""", lines)
 
     def _begin(self, minute) -> None:
         self._minute, self._felt, self._heard, self._states, self._next_senses = minute, [], {}, [], 0.0

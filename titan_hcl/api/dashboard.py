@@ -4760,6 +4760,7 @@ async def get_v4_expression_composites(request: Request):
                     "intensity": shm_data.get("intensity", 0.0),
                     "sovereignty_ratio": shm_data.get(
                         "sovereignty_ratio", 0.0),
+                    "calls": shm_data.get("calls", ""),
                     "ts": shm_data.get("ts", 0.0),
                 })
         except Exception as _shm_err:

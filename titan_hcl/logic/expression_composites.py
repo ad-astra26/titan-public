@@ -40,6 +40,7 @@ class ExpressionComposite:
         # A rest of its own: 1 right after firing, fading by this share per second. None = no rest of its own.
         self.rest_fade_per_s: Optional[float] = None
         self._fired_at: float = 0.0
+        self.waiting: bool = False      # its last wish is still open: nothing new to wish for
 
         # State
         self._fire_count: int = 0
@@ -81,7 +82,7 @@ class ExpressionComposite:
             self._peak_urge = urge
 
         # Check conditions
-        should_fire = True
+        should_fire = not self.waiting
 
         # Threshold check (urge naturally low after fire due to hormone consumption)
         if urge < self.threshold:

@@ -37,18 +37,27 @@ def talks(start: float, end: float) -> list[tuple[float, str, bool]]:
     return [(float(at), who, bool(answered)) for at, who, answered in _rows("agno_sessions.db", "titan_sessions", _ANSWERS, (int(start), start, end))]
 
 
-def comings(said: list[tuple[float, str, bool]]) -> list[float]:
-    """The moments at which somebody came: words from a person he has not heard from for longer than his usual gap
-    between any two words of the last three days. In a talk the next words come after a minute or two, else after
-    an hour or more; his usual gap lies between. Where few people write it would be hours, and somebody who comes
-    back would not have come: there it is the first gap.
+def word_gap(said: list[tuple[float, str, bool]]) -> float:
+    """After a silence longer than this a talk is over."""
+    return min(USUAL_GAP_FROM_S / max(1, len(said)), FIRST_GAP_S)
+
+
+def who_came(said: list[tuple[float, str, bool]]) -> list[tuple[float, str]]:
+    """The moments at which somebody came, and who: words from a person he has not heard from for longer than his
+    usual gap between any two words of the last three days. In a talk the next words come after a minute or two,
+    else after an hour or more; his usual gap lies between. Where few people write it would be hours, and somebody
+    who comes back would not have come: there it is the first gap.
     """
-    usual_gap, heard, came = min(USUAL_GAP_FROM_S / max(1, len(said)), FIRST_GAP_S), {}, []
+    usual_gap, heard, came = word_gap(said), {}, []
     for at, who, _ in said:
         if who not in heard or at - heard[who] > usual_gap:
-            came.append(at)
+            came.append((at, who))
         heard[who] = at
     return came
+
+
+def comings(said: list[tuple[float, str, bool]]) -> list[float]:
+    return [at for at, _ in who_came(said)]
 
 
 def felt_lately() -> dict[str, float]:
