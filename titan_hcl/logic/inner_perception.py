@@ -3,53 +3,19 @@ from __future__ import annotations
 
 import logging
 import math
-import statistics
 import threading
 import time
 from collections import deque
 from typing import Optional
 
-logger = logging.getLogger(__name__)
+from titan_hcl.logic.fresh_against_usual import USUAL_GAP_FROM_S, FreshAgainstUsual
 
-_USUAL_GAP_FROM_S = 3 * 86400.0    # his usual gap: from the works of three days
-_USUAL_TRACE_FROM_S = 86400.0      # his usual trace: its mean over one day
-_FIRST_GAP_S = 1800.0              # as long as he has made too few works to have a usual gap
-_FEW = 6
+logger = logging.getLogger(__name__)
 
 # AmbientChangeMonitor window: 60 samples × 1Hz tick = 60s rolling window
 # per inner_smell ("rolling stddev... over 60s").
 _AMBIENT_SAMPLES = 60
 _AMBIENT_TICK_S = 1.0
-
-
-class _FeltWorks:
-    """His works of one kind, and how strongly he feels them now."""
-
-    def __init__(self, made_before=()):
-        self._made: deque[float] = deque(sorted(float(t) for t in made_before))
-        self._lock = threading.Lock()
-
-    def made(self, ts: Optional[float] = None) -> None:
-        with self._lock:
-            self._made.append(time.time() if ts is None else float(ts))
-
-    def felt_share(self, now: Optional[float] = None) -> float:
-        now = time.time() if now is None else now
-        with self._lock:
-            while self._made and self._made[0] < now - _USUAL_GAP_FROM_S:
-                self._made.popleft()
-            made = [t for t in self._made if t <= now]
-        if not made:
-            return 0.0
-        gaps = sorted(b - a for a, b in zip(made, made[1:]))
-        fades = statistics.median(gaps) if len(made) >= _FEW else 0.0
-        fades = fades or _FIRST_GAP_S
-        trace = sum(math.exp((t - now) / fades) for t in made)
-        # The mean of the same trace over the last day, work by work (the integral of its fading).
-        day = now - _USUAL_TRACE_FROM_S
-        usual = sum(math.exp(min(0.0, t - day) / fades) - math.exp((t - now) / fades)
-                    for t in made) * fades / _USUAL_TRACE_FROM_S
-        return trace / (trace + usual) if trace > 0.0 else 0.0
 
 
 class AmbientChangeMonitor:
@@ -105,12 +71,12 @@ class InnerPerceptionState:
             if his_works is None:
                 return []
             try:
-                return his_works(kind, time.time() - _USUAL_GAP_FROM_S)
+                return his_works(kind, time.time() - USUAL_GAP_FROM_S)
             except Exception as e:  # noqa: BLE001 — he then feels only what he makes from now on
                 logger.warning("[InnerPerception] his works (%s) could not be read back: %s", kind, e)
                 return []
-        self.sounds = _FeltWorks(before("audio"))
-        self.pictures = _FeltWorks(before("art"))
+        self.sounds = FreshAgainstUsual(before("audio"))
+        self.pictures = FreshAgainstUsual(before("art"))
         self.ambient = AmbientChangeMonitor(ambient_sampler)
         self._last_create_ts: float = 0.0
 
@@ -126,9 +92,9 @@ class InnerPerceptionState:
         self._last_create_ts = now
         t = (type_ or "").lower()
         if t in ("audio", "music"):
-            self.sounds.made(now)
+            self.sounds.happened(now)
         elif t == "art":
-            self.pictures.made(now)
+            self.pictures.happened(now)
 
     def get_stats(self) -> dict:
         """What mind_worker reads (through inner_perception_state.bin): `felt_share` 0 to 1 for sounds and for pictures,

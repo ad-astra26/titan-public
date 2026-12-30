@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Final
 
 SPEC_VERSION: Final[str] = "1.12.3"
-SPEC_SOURCE_SHA256: Final[str] = "370948e748de864800d1beea6e57f25d14b1d04ae661c85cf678784e7b9e77b4"
+SPEC_SOURCE_SHA256: Final[str] = "0be1e7403375b2216996b5057ef599f2c714a23ec56a18b257db44000c936909"
 
 
 # ── KERNEL ────────────────────────────────────────────────────────────────
@@ -381,7 +381,7 @@ BODY_STATE_SCHEMA_VERSION: Final[int] = 1
 BODY_STATE_MAX_BYTES: Final[int] = 4096
 SOCIAL_X_STATE_SCHEMA_VERSION: Final[int] = 1
 SOCIAL_X_STATE_MAX_BYTES: Final[int] = 32768
-# Schema version for language_state.bin slot — variable msgpack {vocab_total, vocab_producible, vocab_contextual, avg_confidence, max_confidence, recent_words, teacher_sessions_last_hour, composition_level, teacher_compositions_since, teacher_last_fire_time, ts}. Mirrors language_pipeline.update_language_stats() output (the same payload as LANGUAGE_STATS_UPDATE bus event). Owned by language_worker. Closes LANGUAGE_STATS_UPDATE RPC path (row 10).
+# Schema version for language_state.bin slot — variable msgpack {vocab_total, vocab_producible, vocab_contextual, avg_confidence, max_confidence, recent_words, teacher_sessions_last_hour, composition_level, growth_share, teacher_compositions_since, teacher_last_fire_time, ts}. Mirrors language_pipeline.update_language_stats() output (the same payload as LANGUAGE_STATS_UPDATE bus event). Owned by language_worker. Closes LANGUAGE_STATS_UPDATE RPC path (row 10).
 LANGUAGE_STATE_SCHEMA_VERSION: Final[int] = 1
 # Max msgpack payload bytes for language_state.bin (small scalar set, 4096B cap).
 LANGUAGE_STATE_MAX_BYTES: Final[int] = 4096

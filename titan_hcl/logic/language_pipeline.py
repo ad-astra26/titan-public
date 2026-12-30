@@ -8,6 +8,7 @@ import sqlite3
 import time
 from typing import Optional
 from titan_hcl.logic import felt_words, lexicon
+from titan_hcl.logic.fresh_against_usual import USUAL_GAP_FROM_S, FreshAgainstUsual
 from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
@@ -529,6 +530,26 @@ def apply_grounding_action_to_db(db_path: str, word: str, action,
 
 # ── Language Stats ───────────────────────────────────────────────────
 
+_WAYS_HE_GROWS = (
+    "SELECT created_at FROM vocabulary WHERE created_at > ?",                                              # a new word is his
+    "SELECT grounded_at FROM vocabulary WHERE grounded_at > ?",                                            # he has understood a word
+    "SELECT asked_at FROM lesson_checks WHERE asked_at > ? AND is_right = 1 AND lesson_id IS NOT NULL",    # right about what he was taught
+)
+
+
+def _joy_of_growing(conn, now: float) -> float:
+    """0 to 1: how much he has grown lately against what is usual for him, the mean over the ways he grows."""
+    felt = []
+    for moments in _WAYS_HE_GROWS:
+        try:
+            rows = conn.execute(moments, (now - USUAL_GAP_FROM_S,)).fetchall()
+        except sqlite3.OperationalError as e:      # a Titan without a teacher has no table of lessons
+            logger.debug("[LanguagePipeline] a way of growing cannot be read: %s", e)
+            rows = []
+        felt.append(FreshAgainstUsual(row[0] for row in rows).felt_share(now))
+    return sum(felt) / len(felt)
+
+
 def update_language_stats(
     db_path: "str | None" = None,  # None → data/inner_memory.db through TITAN_DATA_DIR
     cached_vocab: list | None = None,
@@ -545,6 +566,7 @@ def update_language_stats(
         "teacher_sessions_last_hour": 0,
         "teacher_sessions_last_day": 0,
         "composition_level": "L1",
+        "growth_share": 0.0,
         "_last_update": now,
     }
 
@@ -585,6 +607,8 @@ def update_language_stats(
             ).fetchone()[0]
         except Exception:
             pass  # Table may not exist yet
+
+        stats["growth_share"] = _joy_of_growing(conn, now)
 
         # Composition level from actual recent compositions (before closing conn)
         _comp_max_level = 8

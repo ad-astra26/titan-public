@@ -62,8 +62,7 @@ SOURCE_KEYS: tuple[str, ...] = (
     "inner_memory_stats",      # for inner_spirit cross-block (deferred to Step 9 but kept here for symmetry)
     "genesis_record_exists",   # SAT[5] origin_anchoring (boot-once filesystem check, bool)
     "world_footprint_extra_counts",  # SAT[7] world_footprint per (arweave_inscriptions + meditation_memos)
-    "vocab_stats",             # ANANDA[7] capability_growth (producible_delta_24h)
-    "reflex_stats",            # ANANDA[7] capability_growth (distinct_fired_24h)
+    "vocab_stats",             # ANANDA[7] capability_growth (growth_share)
     "expr_window",
     "outer_spirit_self_change",
 )

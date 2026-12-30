@@ -1,0 +1,72 @@
+"""His joy of growing: a word that is new, a word he has understood, a right answer about something he was
+taught. Each is felt against what is usual for him, and fades.
+"""
+import re
+import sqlite3
+import time
+from pathlib import Path
+
+import pytest
+
+from titan_hcl.api.shm_reader_bank import ShmReaderBank
+from titan_hcl.logic.inner_memory import InnerMemoryStore
+from titan_hcl.logic.language_pipeline import update_language_stats
+from titan_hcl.logic.language_state_publisher import LanguageStatePublisher
+from titan_hcl.logic.lesson_book import _TABLES as LESSONS
+from titan_hcl.logic.outer_source_assembly import OuterSourceContext, assemble_outer_sources
+
+REPO = Path(__file__).resolve().parents[1]
+HOUR = 3600.0
+
+
+@pytest.fixture
+def life(tmp_path):
+    """His real stores, and what his outer spirit is given of them."""
+    path = str(tmp_path / "inner_memory.db")
+    InnerMemoryStore(path)
+    db = sqlite3.connect(path, isolation_level=None)
+    db.executescript(LESSONS)
+
+    class Life:
+        def word(self, name, new=0.0, understood=0.0):
+            db.execute("INSERT INTO vocabulary (word, word_type, created_at, grounded_at) VALUES (?, 'noun', ?, ?)", (name, new, understood))
+
+        def answer(self, when, right=1, lesson=1):
+            db.execute("INSERT INTO lesson_checks (lesson_id, topic, round, asked_at, candidates, expected, answer, is_right, answered_by) "
+                       "VALUES (?, 'calm', 1, ?, '[]', 'still', 'still', ?, 'meaning')", (lesson, when, right))
+
+        def felt(self) -> float:
+            LanguageStatePublisher("T_GROWS").publish(update_language_stats(path))
+            return assemble_outer_sources({"vocab_stats"}, OuterSourceContext(
+                ShmReaderBank(titan_id="T_GROWS"), "T_GROWS", str(tmp_path), time.time()))["vocab_stats"]["growth_share"]
+    yield Life()
+    db.close()
+
+
+@pytest.mark.parametrize("happens", ["a new word", "a word understood", "a right answer"])
+def test_each_way_of_growing_is_felt_and_fades(life, monkeypatch, happens):
+    now = time.time()
+    assert life.felt() == 0.0
+    if happens == "a right answer":
+        life.answer(now)
+    else:
+        life.word("river", **{"new" if happens == "a new word" else "understood": now})
+    assert 0.3 < life.felt() <= 1 / 3        # one of the three joys, the other two are silent
+    monkeypatch.setattr(time, "time", lambda: now + 6 * HOUR)
+    assert life.felt() < 0.01
+
+
+@pytest.mark.parametrize("right, lesson", [(0, 1), (1, None)])
+def test_a_wrong_answer_and_a_question_nobody_taught_are_no_growth(life, right, lesson):
+    life.answer(time.time(), right, lesson)
+    assert life.felt() == 0.0
+
+
+def test_the_program_that_makes_his_spirit_reads_the_same_name():
+    """Python hands it on, Rust makes the value of it; a name only one of them knows is silently a zero."""
+    rust = (REPO / "titan-rust/crates/titan-outer-spirit-rs/src/tick_loop.rs").read_text()
+    product = rust[:rust.index("#[cfg(test)]")]
+    line = re.findall(r"ananda\[7\] = ([^;]*);", product)[0]
+    assert '"growth_share"' in line and "vocab_stats" in line
+    for lost in ("composition_level_24h_ago", "producible_delta_24h", "distinct_fired_24h"):
+        assert lost not in product, f"{lost} is written by nobody"

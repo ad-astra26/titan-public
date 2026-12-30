@@ -969,23 +969,11 @@ pub fn project_outer_spirit_45d(
         sat[7] = safe_clamp((score_sum / target_log).min(1.0));
     }
 
-    {
-        let comp_now = field_or_default(meta_cgn.as_ref(), "composition_level", 0.0);
-        let comp_24h = field_or_default(meta_cgn.as_ref(), "composition_level_24h_ago", 0.0);
-        let comp_delta = (comp_now - comp_24h).max(0.0);
-        let grounded_delta =
-            field_or_default(meta_cgn.as_ref(), "primitives_grounded_delta_24h", 0.0);
-        let vocab_stats_local = lookup_map(map, "vocab_stats");
-        let vocab_delta = field_or_default(vocab_stats_local.as_ref(), "producible_delta_24h", 0.0);
-        let reflex_stats_local = lookup_map(map, "reflex_stats");
-        let reflex_fired = field_or_default(reflex_stats_local.as_ref(), "distinct_fired_24h", 0.0);
-        ananda[7] = safe_clamp(
-            0.30 * comp_delta.min(1.0)
-                + 0.25 * (grounded_delta / 3.0).min(1.0)
-                + 0.25 * (vocab_delta / 10.0).min(1.0)
-                + 0.20 * (reflex_fired / 5.0).min(1.0),
-        );
-    }
+    ananda[7] = safe_clamp(field_or_default(
+        lookup_map(map, "vocab_stats").as_ref(),
+        "growth_share",
+        0.0,
+    ));
 
     {
         let kg_nodes: f64 = field_or_default(knowledge_graph.as_ref(), "node_count", 0.0);
@@ -2231,41 +2219,25 @@ mod tests {
     }
 
     #[test]
-    fn project_45d_ananda7_capability_growth_multi_factor() {
+    fn project_45d_ananda7_is_his_joy_of_growing() {
         use rmpv::Value;
-        let meta = Value::Map(vec![
-            (Value::String("composition_level".into()), Value::F64(3.0)),
-            (
-                Value::String("composition_level_24h_ago".into()),
-                Value::F64(2.5),
-            ),
-            (
-                Value::String("primitives_grounded_delta_24h".into()),
-                Value::F64(6.0),
-            ),
-        ]);
-        let vocab = Value::Map(vec![(
-            Value::String("producible_delta_24h".into()),
-            Value::F64(20.0),
-        )]);
-        let reflex = Value::Map(vec![(
-            Value::String("distinct_fired_24h".into()),
-            Value::F64(5.0),
-        )]);
-        let mut bytes = Vec::new();
-        rmpv::encode::write_value(
-            &mut bytes,
-            &Value::Map(vec![
-                (Value::String("meta_cgn_stats".into()), meta),
-                (Value::String("vocab_stats".into()), vocab),
-                (Value::String("reflex_stats".into()), reflex),
-            ]),
-        )
-        .unwrap();
-        let spirit =
-            project_outer_spirit_45d(&bytes, [0.5_f32; 5], [0.5_f32; 15], [0.5; 45]).unwrap();
-        // 0.30*0.5 + 0.25*1 + 0.25*1 + 0.20*1 = 0.85
-        assert!((spirit[37] - 0.85).abs() < 1e-3, "ANANDA[7]={}", spirit[37]);
+        for (felt, expected) in [(Some(0.42), 0.42_f32), (None, 0.0)] {
+            let vocab = felt
+                .map(|v| vec![(Value::String("growth_share".into()), Value::F64(v))])
+                .unwrap_or_default();
+            let mut bytes = Vec::new();
+            rmpv::encode::write_value(
+                &mut bytes,
+                &Value::Map(vec![(
+                    Value::String("vocab_stats".into()),
+                    Value::Map(vocab),
+                )]),
+            )
+            .unwrap();
+            let spirit =
+                project_outer_spirit_45d(&bytes, [0.5_f32; 5], [0.5_f32; 15], [0.5; 45]).unwrap();
+            assert!((spirit[37] - expected).abs() < 1e-6, "{}", spirit[37]);
+        }
     }
 
     #[test]

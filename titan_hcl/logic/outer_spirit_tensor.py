@@ -415,21 +415,8 @@ def _collect_ananda(spirit, body, mind, acts, crea, guard, soc, mem, hlvl,
     new_connections = soc.get("new_connections_per_window", 0)
     ananda[6] = _clamp(min(1.0, new_connections / 5.0))
 
-    # [7] Capability growth — REDESIGNED. Multi-stream skill expansion.
-    composition_level = float(lang.get("composition_level", "L1")[1:]
-                               if isinstance(lang.get("composition_level"), str)
-                                  and lang.get("composition_level", "").startswith("L")
-                               else 1)
-    composition_growth = float(dlt.get("composition_level_24h", 0.0) or 0.0)
-    primitives_grounded_24h = float(dlt.get("primitives_grounded_24h", 0.0) or 0.0)
-    vocab_producible_24h = float(dlt.get("vocab_producible_24h", 0.0) or 0.0)
-    reflex_distinct_24h = float(dlt.get("reflex_distinct_fired_24h", 0.0) or 0.0)
-    ananda[7] = _clamp(
-        0.30 * min(1.0, max(0.0, composition_growth))
-        + 0.25 * min(1.0, primitives_grounded_24h / 3.0)
-        + 0.25 * min(1.0, vocab_producible_24h / 10.0)
-        + 0.20 * min(1.0, reflex_distinct_24h / 5.0)
-    )
+    # [7] Capability growth: his joy of growing (language_pipeline._joy_of_growing).
+    ananda[7] = _clamp(float(lang.get("growth_share", 0.0) or 0.0))
 
     # [8] Expression reach — (engagement aggregation).
     ananda[8] = _clamp(soc.get("creative_engagement", 0.5))

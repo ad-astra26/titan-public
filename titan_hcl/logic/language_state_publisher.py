@@ -45,6 +45,7 @@ class LanguageStatePublisher(BaseStatePublisher):
                 language_stats.get("teacher_sessions_last_day", 0) or 0),
             "composition_level": str(
                 language_stats.get("composition_level", "L1") or "L1"),
+            "growth_share": float(language_stats.get("growth_share", 0.0) or 0.0),
             "teacher_compositions_since": int(
                 teacher_compositions_since or 0),
             "teacher_last_fire_time": float(teacher_last_fire_time or 0.0),

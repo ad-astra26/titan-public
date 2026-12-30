@@ -3,7 +3,7 @@
 
 pub const SPEC_VERSION: &str = "1.12.3";
 pub const SPEC_SOURCE_SHA256: &str =
-    "370948e748de864800d1beea6e57f25d14b1d04ae661c85cf678784e7b9e77b4";
+    "0be1e7403375b2216996b5057ef599f2c714a23ec56a18b257db44000c936909";
 
 // ── KERNEL ────────────────────────────────────────────────────────────────
 // titan-kernel-rs internals (boot, snapshot, signal handling, persistence)
@@ -511,7 +511,7 @@ pub const SOCIAL_X_STATE_SCHEMA_VERSION: u64 = 1;
 pub const SOCIAL_X_STATE_MAX_BYTES: u64 = 32768;
 /// Schema version for language_state.bin slot — variable msgpack {vocab_total, vocab_producible,
 /// vocab_contextual, avg_confidence, max_confidence, recent_words[], teacher_sessions_last_hour,
-/// composition_level, teacher_compositions_since, teacher_last_fire_time, ts}. Mirrors
+/// composition_level, growth_share, teacher_compositions_since, teacher_last_fire_time, ts}. Mirrors
 /// language_pipeline.update_language_stats() output (the same payload as LANGUAGE_STATS_UPDATE bus event). Owned
 /// by language_worker. Closes LANGUAGE_STATS_UPDATE RPC path (row 10).
 pub const LANGUAGE_STATE_SCHEMA_VERSION: u64 = 1;
