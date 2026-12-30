@@ -2,6 +2,8 @@
 and then fades in his own rhythm.
 """
 import asyncio
+import json
+import queue
 import re
 import time
 import types
@@ -94,3 +96,24 @@ def test_the_program_that_makes_his_mind_reads_the_same_name():
     rust = (REPO / "titan-rust/crates/titan-inner-mind-rs/src/tick_loop.rs").read_text()
     read = set(re.findall(r'field_or_default\(Some\((?:a|v)\), "(\w+)"', rust))
     assert read == set(hearing)
+
+
+def test_a_renewed_mind_begins_with_what_he_feels_not_with_nothing(tmp_path, monkeypatch):
+    """The senses are written 23 times a second from the start on; what they are made of was read for the first time
+    only later.
+    """
+    works = types.SimpleNamespace(get_stats=lambda: {"audio_state": {"felt_share": 0.8}, "visual_state": {"felt_share": 0.6}, "ambient_change": 0.1})
+    InnerPerceptionStatePublisher("T_FEELS").publish(works)
+
+    class Seen(Exception):
+        pass
+
+    def at_the_start(*_a, plugin_cache=None, **_k):
+        raise Seen(json.dumps(plugin_cache.get("inner_perception_stats")))
+    monkeypatch.setenv("TITAN_ID", "T_FEELS")
+    monkeypatch.setenv("TITAN_KERNEL_TITAN_ID", "T_FEELS")
+    monkeypatch.setattr(mind_worker, "_start_fast_path", at_the_start)
+    monkeypatch.setattr(mind_worker.logger, "warning", lambda said, *a: (_ for _ in ()).throw(a[0]) if a and isinstance(a[0], Seen) else None)
+    with pytest.raises(Seen) as seen:
+        mind_worker.mind_worker_main(queue.Queue(), queue.Queue(), "mind", {"data_dir": str(tmp_path)})
+    assert json.loads(str(seen.value))["audio_state"]["felt_share"] == pytest.approx(0.8)

@@ -245,6 +245,7 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     fast_stop_event = threading.Event()
 
     fast_enabled = _read_flag(config, "microkernel.shm_mind_fast_enabled", False)
+    _refresh_plugin_cache_from_shm()    # what he feels now, before the first value is made of it
     try:
         sensor_cache, refresh_threads, shm_writer_thread = _start_fast_path(
             mood_engine, social_graph, media_state, data_dir, session_db,
