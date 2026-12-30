@@ -40,7 +40,7 @@ def test_a_sentence_feels_like_its_words_and_not_turns_them(ear):
 
 
 def test_what_he_hears_rarely_and_what_was_said_last_count_more(ear):
-    assert abs(ear.brings("you run").felt @ _vector({DRIVE: 1})) > abs(ear.brings("you run").felt @ _vector({WARM: 1}))
+    assert np.allclose(ear.brings("you run").felt, ear.brings("run").felt), "a word that stands in everything he hears says nothing"
     last, first = ear.brings("love quiet").felt, ear.brings("quiet love").felt
     assert first @ _vector({WARM: 1}) > last @ _vector({WARM: 1})
     once, often = ear.brings("love quiet").felt, ear.brings("love love love love quiet").felt
