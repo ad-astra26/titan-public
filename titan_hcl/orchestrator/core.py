@@ -96,6 +96,7 @@ from titan_hcl.orchestrator.module_registry import (
 )
 from titan_hcl.reload import OrchestratorReloadMixin
 from titan_hcl.orchestrator.dep_activation import OrchestratorDepActivationMixin
+from titan_hcl.persistence.writer_client import let_go_of_the_writers
 from titan_hcl.core.spawn_owner import run_on_owner
 from titan_hcl._phase_c_constants import (
     STOP_ALL_DRAIN_BUDGET_S,
@@ -1684,6 +1685,8 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         writers = [t for t in targets if t[1].spec.writes_for_others]
         for_writers = min(WRITERS_LAST_S, budget / 3) if writers else 0.0
         self._end_together([t for t in targets if not t[1].spec.writes_for_others], deadline - for_writers)
+        if writers:
+            let_go_of_the_writers()     # this program writes through them too, and nobody ends it before them
         self._end_together(writers, deadline)
 
         # per-module bookkeeping (queues, state, death-cause logging).

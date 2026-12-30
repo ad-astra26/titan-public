@@ -229,7 +229,7 @@ def scan_orphan_journals(
     if not p.exists():
         return out
     for f in p.glob(f"{instance_prefix}_*.jrn"):
-        # Extract pid from filename: <instance_prefix>_<pid>.jrn
+        # Extract pid from filename: <instance_prefix>_<caller>_<pid>.jrn
         try:
             # rsplit so the prefix can itself contain underscores (e.g.
             # "observatory_writer_<pid>.jrn" — pid is always the trailing

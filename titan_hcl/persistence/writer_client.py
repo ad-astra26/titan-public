@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import itertools
 import logging
 import os
 import re
 import sqlite3
 import threading
 import time
+import weakref
 from concurrent.futures import Future
 from dataclasses import dataclass
 from pathlib import Path
@@ -61,6 +63,11 @@ def detect_table(sql: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+_open_journals: set[str] = set()        # of this process
+_open_journals_lock = threading.Lock()
+_connected: "weakref.WeakSet[InnerMemoryWriterClient]" = weakref.WeakSet()       # of this process
+
+
 class InnerMemoryWriterClient:
     """Per-process singleton client."""
 
@@ -99,6 +106,7 @@ class InnerMemoryWriterClient:
         self._cfg = cfg
         self._caller = f"{caller_name or 'main'}:{os.getpid()}"
         self._journal: Optional[CallerJournal] = None
+        self._journal_path = ""
         self._transport: Optional[UnixSocketTransport] = None
         self._pending: dict[str, "asyncio.Future[WriteResponse]"] = {}
         self._reader_task: Optional[asyncio.Task] = None
@@ -118,6 +126,7 @@ class InnerMemoryWriterClient:
             return
         self._thread = threading.Thread(target=self._loop_main, name="imw.client_loop",
                                           daemon=True)
+        _connected.add(self)
         self._thread.start()
         if not self._started.wait(timeout=5.0):
             self.close()        # nobody will hold this client, so its thread must not go on trying
@@ -159,11 +168,25 @@ class InnerMemoryWriterClient:
             await self._transport.close()
         if self._journal is not None:
             self._journal.close()
+        with _open_journals_lock:
+            _open_journals.discard(self._journal_path)
+
+    def _a_journal_of_its_own(self) -> str:
+        """The journal this caller left in this process, or a new one while another client writes in that one."""
+        writer = Path(self._cfg.socket_path).stem or "imw"
+        who = re.sub(r"[^A-Za-z0-9]+", "-", self._caller.rsplit(":", 1)[0])
+        with _open_journals_lock:
+            for n in itertools.count(1):
+                name = f"{writer}_{who}{f'-{n}' if n > 1 else ''}_{os.getpid()}.jrn"
+                path = str(Path(self._cfg.journal_dir) / name)
+                if path not in _open_journals:
+                    _open_journals.add(path)
+                    return path
+        raise AssertionError("unreachable")
 
     async def _open_and_replay(self) -> None:
-        instance = Path(self._cfg.socket_path).stem or "imw"
-        journal_path = Path(self._cfg.journal_dir) / f"{instance}_{os.getpid()}.jrn"
-        self._journal = CallerJournal(str(journal_path), pid=os.getpid())
+        self._journal_path = self._a_journal_of_its_own()
+        self._journal = CallerJournal(self._journal_path, pid=os.getpid())
         await self._connect_with_retry()
         # Replay unacked records from this PID's journal (if any survived from a previous crash)
         await self._replay_own_journal()
@@ -671,6 +694,16 @@ def reset_client() -> None:
                     key=f'persistence.writer_client.reset_client.{caller_name}',
                     throttle=100)
         _clients.clear()
+
+
+def let_go_of_the_writers() -> int:
+    """Close every connection of this process to a writer, however it was made. A writer that is asked to end waits
+    for those who are connected.
+    """
+    mine = [c for c in list(_connected) if not c._closed]
+    for client in mine:
+        client.close()
+    return len(mine)
 
 
 def _atexit_close() -> None:
