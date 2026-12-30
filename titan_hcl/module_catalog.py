@@ -1313,6 +1313,9 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
             # verified Maker-presence
             # (api edge → here) grounds the inner MAKER_PRESENCE primitive + LOVE.
             _bus_constants.MAKER_PRESENCE_VERIFIED,
+            # Each wish of his and what became of it, for the record (logic/felt_record.py).
+            _bus_constants.EXPRESSION_FIRED,
+            _bus_constants.ACTION_RESULT,
         ],
         start_method="spawn" if _spawn_grad else "fork",
         boot_priority="post_boot",

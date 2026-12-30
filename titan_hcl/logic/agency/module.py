@@ -563,7 +563,7 @@ class AgencyModule:
                         trinity_snapshot=trinity_snapshot,
                         helper_params=params,  # P0/fix#2: carry query/target so a revisit faithfully re-poses this no-prompt attempt
                     )
-                    action_result.update(drive=system, urge=urgency)
+                    action_result.update(drive=system, urge=urgency, wish=signal.get("wish"))      # wish: the moment his drive fired
                     results.append(action_result)
                     dispatched = True
                     self._last_dispatch_ts[helper_name] = time.time()

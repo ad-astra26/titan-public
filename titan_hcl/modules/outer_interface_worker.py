@@ -586,7 +586,8 @@ def _handle_expression_fired(payload: dict, state_refs: dict,
                 "composite": composite, "urge": payload.get("urge", 0.5), "action_helper": payload.get("helper", "")}]):
             # "all": the main process opted in to this type; "agency" is a name only inside it, and the broker drops what it does not know
             _send_msg(send_queue, bus.OUTER_DISPATCH, name, "all", {
-                "signals": [{"system": act["composite"], "urgency": float(act["urge"]), "helpers": [act["action_helper"]]}],
+                "signals": [{"system": act["composite"], "urgency": float(act["urge"]), "helpers": [act["action_helper"]],
+                             "wish": payload.get("ts")}],
                 "ts": time.time(),
                 "source": "self_exploration",
             })

@@ -69,8 +69,8 @@ def _reaches_the_main_process(message) -> bool:
     return message["dst"] in kernel.IN_PROCESS_SUBSCRIBER_NAMES + kernel.KERNEL_PROXY_ALIASES
 
 
-def _plays(home, message) -> list:
-    """What the main process and the agency make of the message."""
+def _does(home, message) -> list:
+    """What the main process and the agency make of the message, and what they tell the others."""
     from titan_hcl.api.shm_reader_bank import ShmReaderBank
     from titan_hcl.core.plugin import TitanHCL
     from titan_hcl.logic.agency.helpers.audio_generate import AudioGenerateHelper
@@ -82,6 +82,11 @@ def _plays(home, message) -> list:
     he = types.SimpleNamespace(_shm_reader_bank=ShmReaderBank(), _agency=AgencyModule(registry=registry), _agency_assessment=None, bus=told, _proxies={},
                                _write_down_work=lambda work: None)      # his memory has a test of its own: test_he_remembers_what_he_made.py
     asyncio.run(TitanHCL._handle_outer_dispatch(he, message))
+    return told
+
+
+def _plays(home, message) -> list:
+    _does(home, message)
     return sorted((home / "data/media_queue").glob("*.wav"))
 
 

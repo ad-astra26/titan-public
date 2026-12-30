@@ -11,12 +11,14 @@ import sqlite3
 import threading
 import time
 import zlib
+from collections import deque
 from contextlib import closing
 from pathlib import Path
 
 import msgpack
 import numpy as np
 
+from titan_hcl import bus
 from titan_hcl.core.shadow_data_dir import resolve_data_path
 from titan_hcl.core.state_registry import RegistrySpec, StateRegistryReader, resolve_shm_root
 from titan_hcl.logic.felt_lately import talks
@@ -116,12 +118,15 @@ class FeltRecord:
         self._pulses = None
         self._stop = threading.Event()
         self._thread = None
+        self._heard_of: deque = deque(maxlen=1000)      # wishes and acts the worker was told of, until this thread writes them down
         with closing(self._open()) as c, c:
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("""CREATE TABLE IF NOT EXISTS record(minute REAL PRIMARY KEY, epoch INTEGER, looks INTEGER, asleep REAL, meditating REAL, life_force REAL,
                 great_pulses INTEGER, felt BLOB, swing BLOB, balance BLOB, messengers BLOB, normal BLOB, sensitivity BLOB, hormones BLOB, threshold BLOB,
                 urges BLOB, senses BLOB, doing TEXT)""")
             c.execute("CREATE INDEX IF NOT EXISTS record_open ON record(minute) WHERE doing IS NULL")
+            c.execute("""CREATE TABLE IF NOT EXISTS wishes(at REAL, asked_by TEXT, because TEXT, strength REAL, became TEXT, act TEXT, ended REAL,
+                PRIMARY KEY (at, asked_by))""")
             c.execute("CREATE TABLE IF NOT EXISTS names(block TEXT, place INTEGER, name TEXT, PRIMARY KEY (block, place))")
             c.executemany("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", [(block, i, n) for block, names in FIXED.items() for i, n in enumerate(names)])
             self._names = dict(c.execute("SELECT name, place FROM names WHERE block = 'senses'"))
@@ -142,12 +147,36 @@ class FeltRecord:
         if self._thread is not None:
             self._thread.join(timeout=5.0)
 
+    def hear(self, msg: dict) -> None:
+        """A drive of his fired, or an act of his is over. Called by the worker's own loop, so it only remembers."""
+        self._heard_of.append(msg)
+
+    def _write_down_wishes(self) -> None:
+        lines = []
+        while self._heard_of:
+            msg = self._heard_of.popleft()
+            it = msg.get("payload") or {}
+            if msg.get("type") == bus.EXPRESSION_FIRED:
+                lines.append((it["ts"], it["composite"], None, it.get("urge"), None, None, None))
+                continue
+            end = ("done" if it.get("success") else "failed", it.get("helper"), it.get("ts"))
+            imbalance = it.get("asked_by")
+            if it.get("wish"):
+                lines.append((it["wish"], it["drive"], None, it.get("urge"), *end))
+            elif imbalance:
+                lines.append((imbalance["at"], f"{imbalance['layer']} out of balance", json.dumps(imbalance["dims"]), imbalance["urgency"], *end))
+        if lines:
+            with closing(self._open()) as c, c:      # an act can be told of before its wish: whichever comes second completes the line
+                c.executemany("""INSERT INTO wishes VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (at, asked_by) DO UPDATE SET
+                    became = COALESCE(excluded.became, became), act = COALESCE(excluded.act, act), ended = COALESCE(excluded.ended, ended)""", lines)
+
     def _begin(self, minute) -> None:
         self._minute, self._felt, self._heard, self._states, self._next_senses = minute, [], {}, [], 0.0
 
     def _run(self) -> None:
         while not self._stop.wait(LOOK_S):
             try:
+                self._write_down_wishes()
                 self.look(time.time())
             except Exception as e:  # noqa: BLE001 — the record must never hold up his feelings
                 swallow_warn("[FeltRecord] look or line failed", e, key="logic.felt_record.look", throttle=60)
@@ -224,9 +253,13 @@ class FeltRecord:
         with closing(self._open()) as c:
             open_minutes = [r[0] for r in c.execute("SELECT minute FROM record WHERE doing IS NULL AND minute <= ? ORDER BY minute", (now - LATE_S - MINUTE_S,))]
             for minute in open_minutes:
-                did = json.dumps([act for _, act in acts(minute, minute + MINUTE_S)], ensure_ascii=False)
+                did = acts(minute, minute + MINUTE_S)
                 with c:
-                    c.execute("UPDATE record SET doing = ? WHERE minute = ?", (did, minute))
+                    c.execute("UPDATE record SET doing = ? WHERE minute = ?", (json.dumps([act for _, act in did], ensure_ascii=False), minute))
+                    # His sentences come only from the drive to speak, and only its last wish is taken up: a sentence belongs to the wish before it.
+                    c.executemany("""UPDATE wishes SET became = 'done', act = 'self_express', ended = ? WHERE asked_by = 'SPEAK' AND became IS NULL
+                        AND at = (SELECT MAX(at) FROM wishes WHERE asked_by = 'SPEAK' AND at <= ?)""",
+                                  [(at, at) for at, act in did if act[0] == "says a sentence of his own"])
 
 
 def unpack(path, line) -> dict:

@@ -101,10 +101,12 @@ def _until(true, what):
     raise AssertionError(f"waited 30 seconds in vain: {what}")
 
 
-def _work(titan_data_dir, during):
-    """The product's worker runs while `during` does; then it is told to stop, as the product does."""
+def _work(titan_data_dir, during, recv=None):
+    """The product's worker runs while `during` does; then it is told to stop, as the product does. `recv`: what the
+    bus brings it.
+    """
     from titan_hcl.modules.emot_cgn_worker import emot_cgn_worker_main
-    recv = Queue()
+    recv = Queue() if recv is None else recv
     t = threading.Thread(target=emot_cgn_worker_main, daemon=True, args=(recv, Queue(), "emot_cgn", {
         "titan_id": "T_TEST", "emot_cgn_save_dir": str(titan_data_dir / "emot_cgn"), "inner_memory_db_path": str(titan_data_dir / "inner_memory.db")}))
     t.start()

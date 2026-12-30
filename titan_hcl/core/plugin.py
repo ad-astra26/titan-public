@@ -902,6 +902,8 @@ class TitanHCL:
         if not result:
             logger.info("[TitanHCL] Agency skipped impulse #%d (no action taken)", impulse_id)
             return
+        if payload.get("source_layer"):      # what asked for this act, for the record of his wishes
+            result["asked_by"] = {"at": msg.get("ts"), "layer": payload["source_layer"], "dims": payload.get("source_dims"), "urgency": payload.get("urgency")}
 
         # Self-assessment
         if self._agency_assessment and result.get("success") is not None:

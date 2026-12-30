@@ -648,6 +648,10 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
             except Exception as _e:
                 logger.warning("[EmotCGNWorker] EMOT_CHAIN_EVIDENCE error: %s", _e)
 
+        elif msg_type in (bus.EXPRESSION_FIRED, bus.ACTION_RESULT):
+            if felt_record is not None:
+                felt_record.hear(msg)
+
         elif msg_type == bus.MAKER_PRESENCE_VERIFIED:
             try:
                 emot_cgn.observe_maker_presence(
