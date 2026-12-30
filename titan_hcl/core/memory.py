@@ -16,6 +16,24 @@ from titan_hcl.utils.silent_swallow import swallow_warn
 
 logger = logging.getLogger(__name__)
 
+
+class _Nodes(dict):
+    """His memories by number. One thread adds while others look through them, so every walk goes over a copy of the
+    list (the memories themselves are not copied): making it is one step that no other thread can come between.
+    """
+
+    def __iter__(self):
+        return iter(list(super().keys()))
+
+    def keys(self):
+        return list(super().keys())
+
+    def values(self):
+        return list(super().values())
+
+    def items(self):
+        return list(super().items())
+
 # Mempool decay constants
 _MEMPOOL_HALF_LIFE_HOURS = 12.0
 _MEMPOOL_DECAY_K = 0.4  # steepness: sigmoid drops from ~0.88 at 6h to ~0.12 at 18h
@@ -80,7 +98,7 @@ class TieredMemoryGraph:
         )
 
         # Local metadata index — all node metadata lives here (in-memory cache)
-        self._node_store: Dict = {}
+        self._node_store: Dict = _Nodes()
         self._next_id = 1
 
         # Lightweight mempool embedding index (llama.cpp, in-memory)
@@ -129,7 +147,7 @@ class TieredMemoryGraph:
 
     @_mock_db.setter
     def _mock_db(self, value: Dict):
-        self._node_store = value
+        self._node_store = _Nodes(value)
 
     # -------------------------------------------------------------------------
     # Node Store Persistence (SQLite — survives restarts)
