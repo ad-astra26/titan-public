@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import _thread
+import contextlib
 import logging
 import os
 import signal
@@ -85,9 +86,35 @@ def stop_is_being_obeyed() -> None:
     _being_obeyed = True
 
 
+_whole = 0              # how many `a_stop_waits` the main thread is in
+_asked_meanwhile = False
+
+
+@contextlib.contextmanager
+def a_stop_waits():
+    """What stands in here is done whole or not at all: a request to stop is obeyed when it is finished."""
+    global _whole, _asked_meanwhile
+    if threading.current_thread() is not threading.main_thread():  # the request reaches only the main thread
+        yield
+        return
+    _whole += 1
+    try:
+        yield
+    finally:
+        _whole -= 1
+        if _asked_meanwhile and not _whole:
+            _asked_meanwhile = False
+            if not _being_obeyed:
+                raise StopRequested("SIGTERM received while something was finished")
+
+
 def _request_stop(_signum, _frame):
     """Unwind whatever the main thread is doing, so the ``finally`` that saves runs. No I/O here."""
+    global _asked_meanwhile
     if _being_obeyed:
+        return
+    if _whole:
+        _asked_meanwhile = True
         return
     raise StopRequested("SIGTERM received")
 

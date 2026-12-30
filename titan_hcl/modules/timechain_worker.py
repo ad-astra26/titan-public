@@ -7,6 +7,7 @@ import sys
 import time
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
+from titan_hcl.core.worker_shutdown import register_shutdown_save
 from titan_hcl.errors import Severity as _phase11_sev
 from titan_hcl.params import get_params
 from titan_hcl.params import load_titan_params
@@ -246,6 +247,14 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
     if enabled and orchestrator:
         orchestrator.locate_memories(_send_heartbeat)
 
+    if orchestrator:
+        def _close_the_chain():
+            before = tc.total_blocks
+            orchestrator.tick_seen(_current_epoch, _last_neuromods)
+            orchestrator.shutdown()
+            logger.info("[TimeChain] closed with %d block(s), %d in all", tc.total_blocks - before, tc.total_blocks)
+        register_shutdown_save(name, _close_the_chain)
+
     # ── Main loop ──
     logger.info("[TimeChain] Entering main loop...")
     # ── Microkernel — readiness/hibernate reporter ──
@@ -426,11 +435,7 @@ def timechain_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             continue
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            if orchestrator:
-                orchestrator.shutdown()
-            logger.info("[TimeChain] Shutdown received — %d blocks total",
-                        tc.total_blocks)
-            break
+            break  # his chain is closed at every end, see `_close_the_chain`
 
         if not enabled and msg_type not in (bus.QUERY, bus.MODULE_SHUTDOWN,
                                              bus.TIMECHAIN_STATUS):

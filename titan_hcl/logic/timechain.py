@@ -13,6 +13,8 @@ from typing import Any, Iterator, Optional
 
 import msgpack
 
+from titan_hcl.core.worker_shutdown import a_stop_waits
+
 logger = logging.getLogger("TimeChain")
 
 # ── Constants ──────────────────────────────────────────────────────────
@@ -807,6 +809,7 @@ class TimeChain:
 
     # ── Block Commit ───────────────────────────────────────────────────
 
+    @a_stop_waits()  # in the file and in the index, or in neither
     def commit_block(self, fork_id: int, epoch_id: int,
                      payload: BlockPayload, pot_nonce: int,
                      chi_spent: float, neuromod_state: dict,

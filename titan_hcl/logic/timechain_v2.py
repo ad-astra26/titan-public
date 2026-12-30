@@ -14,6 +14,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from titan_hcl.core.worker_shutdown import a_stop_waits
+
 try:
     import msgpack
 except ImportError:
@@ -2295,6 +2297,7 @@ class BlockBuilder:
             self._content_store = get_content_store()
         return self._content_store
 
+    @a_stop_waits()  # a transaction leaves the waiting list only when its block is in the chain
     def seal_fork(self, mempool: Mempool, fork_name: str,
                   trigger: str, current_epoch: int,
                   send_queue, worker_name: str) -> Optional:
@@ -2929,10 +2932,13 @@ class TimeChainOrchestrator:
 
         return action
 
-    def tick(self, current_epoch: int, neuromods: dict, is_dreaming: bool):
-        """Called every ~5s. Per-fork adaptive sealing + genesis timer."""
+    def tick_seen(self, current_epoch: int, neuromods: dict):
         self._current_epoch = current_epoch
         self._last_neuromods = neuromods or {}
+
+    def tick(self, current_epoch: int, neuromods: dict, is_dreaming: bool):
+        """Called every ~5s. Per-fork adaptive sealing + genesis timer."""
+        self.tick_seen(current_epoch, neuromods)
 
         now = time.time()
         total_sealed = 0
@@ -3051,7 +3057,12 @@ class TimeChainOrchestrator:
         self._last_emotion = new_emotion
 
     def shutdown(self):
-        """Flush mempool on graceful shutdown."""
+        """His last act in the chain: what waits is sealed, and a closing block says how he stood. Without a tick he
+        knows no time of his own yet: then nothing is written, and what waits is taken up again at the next start.
+        """
+        if not self._current_epoch:
+            self._mempool.close()
+            return
         if self._mempool.pending_count() > 0:
             sealed = self._builder.seal_all_forks(
                 self._mempool, "shutdown", self._current_epoch,

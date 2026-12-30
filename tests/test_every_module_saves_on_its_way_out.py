@@ -111,7 +111,6 @@ def test_no_module_saves_only_after_its_loop():
 
 
 SAVING = re.compile(r"save|persist|checkpoint|flush|^shutdown$|^close$|stash|dump")
-STILL_OPEN = {"timechain_worker.py: orchestrator.shutdown()"}
 
 
 def test_no_module_saves_only_when_the_message_arrives():
@@ -127,7 +126,7 @@ def test_no_module_saves_only_when_the_message_arrives():
                 if SAVING.search(said):
                     found.add(f"{path.name}: {ast.unparse(call)}")
     assert branches > 30, "the search found hardly a branch, so it proves nothing"
-    assert found == STILL_OPEN
+    assert not found
 
 
 @pytest.mark.parametrize("module", ["mind", "emot_cgn", "sovereignty"])
