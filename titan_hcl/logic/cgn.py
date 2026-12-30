@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -34,6 +35,17 @@ logger = logging.getLogger("titan.cgn")
 
 
 # ── Neural Networks ─────────────────────────────────────────────────────────
+
+
+def _as_it_stands(x):
+    """A copy of nested dictionaries and lists that nobody goes on filling. Taking the list of a dictionary is one
+    step that no other thread can come between; walking over the dictionary itself is not.
+    """
+    if type(x) is dict:
+        return {k: _as_it_stands(v) for k, v in list(x.items())}
+    if type(x) is list:
+        return [_as_it_stands(v) for v in list(x)]
+    return x
 
 
 class SharedValueNet(nn.Module):
@@ -182,6 +194,7 @@ class ConceptGroundingNetwork:
         state_dir = state_dir or _rdp("data/cgn")
         self._db_path = db_path
         self._state_dir = state_dir
+        self._saving = threading.Lock()
         self._gamma = gamma
         self._haov_config = haov_config or {}
 
@@ -1591,7 +1604,13 @@ class ConceptGroundingNetwork:
     # ── Persistence ──────────────────────────────────────────────────
 
     def _save_state(self) -> None:
-        """Save CGN state (nets + buffer + stats) to disk."""
+        """Save CGN state (nets + buffer + stats) to disk: one save at a time, and the old file stays until the new one
+        is whole.
+        """
+        with self._saving:
+            self._save_state_alone()
+
+    def _save_state_alone(self) -> None:
         try:
             path = os.path.join(self._state_dir, "cgn_state.pt")
             state = {
@@ -1601,7 +1620,7 @@ class ConceptGroundingNetwork:
                 "consolidation_count": self._consolidation_count,
                 "consumers": {},
             }
-            for name, net in self._action_nets.items():
+            for name, net in list(self._action_nets.items()):
                 _consumer_state = {
                     "action_net": net.state_dict(),
                     "config": {
@@ -1627,10 +1646,10 @@ class ConceptGroundingNetwork:
             } for t in buf_transitions]
 
             # Sigma / lifecycle / surprise persistence
-            state["consumer_freq"] = self._consumer_freq
+            state["consumer_freq"] = _as_it_stands(self._consumer_freq)
             state["concept_journeys"] = {
                 k: {**v, "consumers_seen": list(v.get("consumers_seen", set()))}
-                for k, v in self._concept_journeys.items()
+                for k, v in list(self._concept_journeys.items())
             }
             # persist already-emitted matured concepts so a restart
             # doesn't re-fire CGN_CONCEPT_GROUNDED for concepts that already matured.
@@ -1639,7 +1658,7 @@ class ConceptGroundingNetwork:
 
             # HAOV: save verified rules per consumer
             state["haov"] = {}
-            for name, tracker in self._haov_trackers.items():
+            for name, tracker in list(self._haov_trackers.items()):
                 state["haov"][name] = {
                     "verified_rules": [
                         {"rule": h.rule, "consumer": h.consumer,
@@ -1654,7 +1673,11 @@ class ConceptGroundingNetwork:
                     "stats": tracker._stats,
                 }
 
-            torch.save(state, path)
+            whole = _as_it_stands(state)
+            torch.save(whole, path + ".new")
+            with open(path + ".new", "rb") as f:
+                os.fsync(f.fileno())
+            os.replace(path + ".new", path)
             logger.info("[CGN] State saved: %d consumers, %d buffer entries",
                         len(state["consumers"]), len(buf_transitions))
 
@@ -1778,4 +1801,6 @@ class ConceptGroundingNetwork:
                         self._total_groundings, self._total_rewards,
                         self._consolidation_count, self._buffer.size())
         except Exception as e:
-            logger.warning("[CGN] Load failed (starting fresh): %s", e)
+            aside = f"{path}.unreadable-{int(time.time())}"
+            os.replace(path, aside)     # the next save must not go over it
+            logger.error("[CGN] Load failed (starting fresh; the file is kept as %s): %s", aside, e)

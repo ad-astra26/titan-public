@@ -255,7 +255,7 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
     # bus-INDEPENDENT save of the
     # CGN's learned IQL state on any shutdown (SIGTERM/control-group/PDEATHSIG).
-    # _save_state is idempotent + atomic (also called periodically in-loop).
+    # _save_state is idempotent, one at a time, and puts a whole file in place (also called periodically).
     from titan_hcl.core.worker_shutdown import register_shutdown_save
     register_shutdown_save(name, lambda: cgn._save_state())
     register_shutdown_save(name, lambda: _write_full_shm(cgn, shm_writer))
