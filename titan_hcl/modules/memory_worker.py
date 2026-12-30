@@ -446,6 +446,8 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         handle_reinforce_node=_handle_reinforce_node,
         handle_tick_confirmation=_handle_tick_confirmation,
     )
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save("memory", router.shutdown)
     logger.info(
         "[MemoryWorker] dispatch router ready — read_pool=8 writer_pool=1 "
         "meditation_thread=lazy")
@@ -708,8 +710,7 @@ def memory_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         router.dispatch(msg)
 
-    logger.info("[MemoryWorker] Exiting — router shutdown starting")
-    router.shutdown(timeout=5.0)
+    logger.info("[MemoryWorker] Exiting")
     _periodic_stop.set()
     _phase11_hb_stop.set()
     loop.close()

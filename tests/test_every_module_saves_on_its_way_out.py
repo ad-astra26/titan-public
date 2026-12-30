@@ -44,7 +44,7 @@ HOUSE = textwrap.dedent("""
 """)
 
 
-def _end_by_signal(home: Path, name: str, worker: str, kept: list, lesson=(), before=None):
+def _end_by_signal(home: Path, name: str, worker: str, kept: list, lesson=(), before=None, alone=True):
     """The worker in a house of its own: his code, an empty `data/`, a shared memory of its own."""
     (home / "data").mkdir()
     (home / "shm").mkdir()
@@ -56,7 +56,7 @@ def _end_by_signal(home: Path, name: str, worker: str, kept: list, lesson=(), be
     done = subprocess.run([sys.executable, "-c", HOUSE, name, worker, json.dumps(list(lesson)), json.dumps(kept)], cwd=home, env=env,
                           capture_output=True, text=True, timeout=120, start_new_session=True)
     words = done.stdout + done.stderr
-    assert "ended by signal" in words, f"{worker} never reached its loop, so this proves nothing:\n{words[-2500:]}"
+    assert not alone or "ended by signal" in words, f"{worker} never reached its loop, so this proves nothing:\n{words[-2500:]}"
     return words
 
 
@@ -92,6 +92,19 @@ def test_a_module_that_ends_before_it_did_anything_keeps_what_it_knew(tmp_path):
     knew = {"composite_meta_cgn": {"crossed": {"social": True}, "seen": ["social"], "max": {"social": 0.8}}, "coherence_gain": {"seen": ["a"]}}
     words = _end_by_signal(tmp_path, "expression_worker", "expression_worker", [], before={file: json.dumps({"schema_version": 1, "detectors": knew})})
     assert json.loads((tmp_path / file).read_text())["detectors"] == knew, words[-1500:]
+
+
+@pytest.mark.parametrize("by", ["message", "signal"])
+def test_memories_that_still_wait_are_written_before_he_leaves(tmp_path, by):
+    """They go one after the other through one thread; what waited there was dropped without a word."""
+    told = [{"type": "MEMORY_MEMPOOL_ADD", "src": "agno_worker", "dst": "memory",
+             "payload": {"user_prompt": f"what I told him, number {n}", "agent_response": "I keep it.", "user_identifier": "somebody"}} for n in range(30)]
+    leave = [{"type": "MODULE_SHUTDOWN", "src": "titan_hcl", "dst": "memory", "payload": {"reason": "test"}}] if by == "message" else []
+    words = _end_by_signal(tmp_path, "memory", "memory_worker", [], told + leave, alone=by == "signal")
+    import duckdb
+    with duckdb.connect(str(tmp_path / "data/titan_memory.duckdb"), read_only=True) as c:
+        kept = {q for q, in c.execute("SELECT user_prompt FROM memory_nodes").fetchall()}
+    assert len(kept & {m["payload"]["user_prompt"] for m in told}) == 30, words[-2500:]
 
 
 def test_no_module_saves_only_after_its_loop():

@@ -15,6 +15,8 @@ from typing import Any, Callable, Hashable, Optional
 
 logger = logging.getLogger(__name__)
 
+WRITE_OUT_LIMIT_S = 8.0     # at the end of the module, for what still waits to be written
+
 
 # ── — query LRU+TTL cache ────────────────────────────
 
@@ -241,6 +243,7 @@ class ActionRouter:
             thread_name_prefix="mem-write",
             initializer=ensure_thread_loop,
         )
+        self._to_write: set = set()
 
         # Meditation: dedicated thread + dedicated queue. Lazy spawn on
         # first run_meditation call (saves resources when meditation isn't
@@ -259,8 +262,7 @@ class ActionRouter:
         msg_type = msg.get("type", "")
 
         if msg_type == bus.MEMORY_ADD:
-            self._writer_pool.submit(
-                self._safe_run, self._handle_memory_add, msg)
+            self._write(self._handle_memory_add, msg)
             return
         if msg_type == bus.MEMORY_INGEST_REQUEST:
             if self._handle_memory_ingest_request is None:
@@ -269,22 +271,18 @@ class ActionRouter:
                     "handler registered — dropping (router was constructed "
                     "without handle_memory_ingest_request kwarg)")
                 return
-            self._writer_pool.submit(
-                self._safe_run, self._handle_memory_ingest_request, msg)
+            self._write(self._handle_memory_ingest_request, msg)
             return
         if msg_type == bus.MEMORY_MEMPOOL_ADD:
-            self._writer_pool.submit(
-                self._safe_run, self._handle_mempool_add, msg)
+            self._write(self._handle_mempool_add, msg)
             return
         if msg_type == bus.MEMORY_REINFORCE_NODE:
             if self._handle_reinforce_node is not None:
-                self._writer_pool.submit(
-                    self._safe_run, self._handle_reinforce_node, msg)
+                self._write(self._handle_reinforce_node, msg)
             return
         if msg_type == bus.MEMORY_TICK_CONFIRMATION:
             if self._handle_tick_confirmation is not None:
-                self._writer_pool.submit(
-                    self._safe_run, self._handle_tick_confirmation, msg)
+                self._write(self._handle_tick_confirmation, msg)
             return
         if msg_type == bus.QUERY:
             payload = msg.get("payload", {}) or {}
@@ -295,8 +293,7 @@ class ActionRouter:
                 self._meditation_queue.put(msg)
                 return
             if pool == "write":
-                self._writer_pool.submit(
-                    self._safe_run, self._handle_query, msg)
+                self._write(self._handle_query, msg)
                 return
             if pool == "read":
                 self._read_pool.submit(
@@ -314,8 +311,14 @@ class ActionRouter:
             "(main loop should handle this inline)",
             msg_type)
 
+    def _write(self, handler: ActionHandler, msg: dict) -> None:
+        """Hand something to the one writing thread, and remember it until it is written."""
+        waiting = self._writer_pool.submit(self._safe_run, handler, msg)
+        self._to_write.add(waiting)
+        waiting.add_done_callback(self._to_write.discard)
+
     def shutdown(self, timeout: float = 5.0) -> None:
-        """Stop accepting new work and join all threads/pools."""
+        """Stop accepting new work, write what still waits, and join all threads/pools."""
         logger.info("[MemoryDispatch] shutdown starting")
         # Stop meditation thread (queue sentinel) before pools so it
         # doesn't continue to enqueue writes onto a closing pool.
@@ -331,8 +334,17 @@ class ActionRouter:
                     "[MemoryDispatch] meditation thread did not stop in %.1fs",
                     timeout)
 
-        self._read_pool.shutdown(wait=True, cancel_futures=True)
+        # A question nobody will hear the answer to is dropped; a memory is not. What is running ends by itself: to break it off
+        # would leave the search index half written.
+        self._read_pool.shutdown(wait=False, cancel_futures=True)
+        waiting = set(self._to_write)
+        if waiting:
+            logger.info("[MemoryDispatch] %d writes still wait; they are done first", len(waiting))
+            lost = concurrent.futures.wait(waiting, timeout=WRITE_OUT_LIMIT_S).not_done
+            if lost:
+                logger.error("[MemoryDispatch] %d of %d writes were not done within %.0f s and are lost", len(lost), len(waiting), WRITE_OUT_LIMIT_S)
         self._writer_pool.shutdown(wait=True, cancel_futures=True)
+        self._read_pool.shutdown(wait=True)
         logger.info("[MemoryDispatch] shutdown complete")
 
     # ── Introspection (used by tests + diagnostics) ────────────────────
