@@ -68,7 +68,7 @@ def _send_heartbeat(send_queue, name: str, extra: Optional[dict] = None,
     if state_writer is not None and shm_heartbeat_allowed(_WORKER_READY, _BOOT_DEADLINE):
         try:
             state_writer.heartbeat()
-        except Exception:  # noqa: BLE001 — never crash heartbeat
+        except Exception as _swallowed:  # noqa: BLE001 — never crash heartbeat
             swallow_warn(
                 "[journey_persistence] SHM heartbeat write FAILED — the slot goes stale and the supervisor reads it as shm_pid_dead",
                 _swallowed, key="journey_persistence.shm_heartbeat", throttle=100)

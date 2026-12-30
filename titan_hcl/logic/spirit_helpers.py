@@ -5,9 +5,13 @@ import json
 import logging
 import os
 import time
+from typing import TYPE_CHECKING
 
 from titan_hcl import bus
 from titan_hcl.utils.silent_swallow import swallow_warn
+
+if TYPE_CHECKING:
+    from titan_hcl.logic.consciousness import StateVector
 
 logger = logging.getLogger(__name__)
 

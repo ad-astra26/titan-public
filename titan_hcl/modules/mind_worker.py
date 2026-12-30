@@ -7,9 +7,13 @@ import threading
 import time
 from collections import deque
 from datetime import datetime
+from typing import TYPE_CHECKING
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
+
+if TYPE_CHECKING:
+    import numpy as np
 
 logger = logging.getLogger(__name__)
 

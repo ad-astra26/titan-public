@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -9,6 +10,7 @@ import sqlite3
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Query
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -10524,7 +10526,7 @@ async def get_v4_admin_memory_profile(request: Request,
         if cpu:
             cpu_dur = 1.0
             try:
-                prof_cfg = getattr(core, '_full_config', {}).get("profiling", {})
+                prof_cfg = getattr(plugin, '_full_config', {}).get("profiling", {})
                 cpu_dur = float(prof_cfg.get("cpu_sample_duration_s", 1.0))
             except Exception:
                 pass

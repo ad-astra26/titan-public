@@ -477,29 +477,3 @@ def quality_gate(text: str, recent_posts: list[str],
         return False, "Too short (min 10 chars)"
 
     return True, "ok"
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# Post Context Assembly — brings everything together
-# ═══════════════════════════════════════════════════════════════════════) -> dict:
-    """Single entry point for building X_POST_DISPATCH bus message payloads."""
-    catalyst = CatalystEvent(
-        type=catalyst_type,
-        significance=catalyst_significance,
-        content=catalyst_content,
-        data=catalyst_data or {},
-    )
-    post_type = select_post_type(catalyst, neuromods or {}, hormones or {})
-    context = build_post_context(
-        catalyst=catalyst,
-        post_type=post_type,
-        neuromods=neuromods or {},
-        emotion=emotion,
-        epoch=epoch,
-        chi=chi,
-        hormones=hormones or {},
-        pi_stats=pi_stats or {},
-        meta=meta or {},
-        dream_cycles=dream_cycles,
-    )
-    return {"post_context": context, "co_art_path": co_art_path}

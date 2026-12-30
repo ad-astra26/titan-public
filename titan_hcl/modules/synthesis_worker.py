@@ -2641,7 +2641,7 @@ def synthesis_worker_main(recv_queue, send_queue, name: str,
                     system="You are a strict, fair judge. Output only JSON.",
                     temperature=0.2, max_tokens=200, timeout=float(timeout_s))) or ""
 
-            _tj_model = (inference_cfg.get("ollama_cloud_model", "") or "ollama_cloud")
+            _tj_model = _tj_provider.id or _tj_provider.name
             # P5 co-adaptive teacher config (defaults mirror self_learning_worker
             # _DEFAULTS; the canonical owner is config[synthesis][self_learning]).
             _sl_cfg = get_params("synthesis").get("self_learning", {}) or {}
