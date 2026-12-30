@@ -1101,6 +1101,12 @@ def self_learning_worker_main(recv_queue, send_queue, name: str,
     trained = 0
     errors = 0
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: store.save_policy_flat(
+        policy.to_flat().tolist(), policy.total_updates, policy.reward_baseline))
+    register_shutdown_save(name, store.close)
+
     while True:
         now = time.time()
         if now - last_heartbeat >= _HEARTBEAT_INTERVAL_S:
@@ -1174,14 +1180,7 @@ def self_learning_worker_main(recv_queue, send_queue, name: str,
             continue
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[self_learning] Shutdown — saving policy (updates=%d)",
-                        policy.total_updates)
-            try:
-                store.save_policy_flat(policy.to_flat().tolist(),
-                                       policy.total_updates, policy.reward_baseline)
-            except Exception:  # noqa: BLE001
-                pass
-            store.close()
+            logger.info("[self_learning] Shutdown — exiting (updates=%d)", policy.total_updates)
             return
 
         payload = msg.get("payload") or {}

@@ -221,6 +221,10 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
     processed = 0
     errors = 0
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, store.close)
+
     while True:
         now = time.time()
         if now - last_heartbeat >= _HEARTBEAT_INTERVAL_S:
@@ -270,7 +274,6 @@ def felt_teaching_worker_main(recv_queue, send_queue, name: str,
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[felt_teaching] Shutdown — exiting (processed=%d)",
                         processed)
-            store.close()
             return
 
         payload = msg.get("payload") or {}

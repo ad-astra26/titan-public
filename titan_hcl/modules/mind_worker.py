@@ -311,6 +311,11 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         save_state_cb=_b1_save_state,
     )
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: _save_mind_state(
+        config, severity_multipliers, focus_nudges))
+
     while True:
         # Heartbeat on every iteration (not just Empty timeout)
         now = time.time()
@@ -387,9 +392,6 @@ def mind_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[MindWorker] Shutdown: %s", msg.get("payload", {}).get("reason"))
-            # AUDIT fix: flush Spirit-learned weights + focus nudges
-            # before exit so a hot-reload / kill-respawn restores them.
-            _save_mind_state(config, severity_multipliers, focus_nudges)
             # Stop S7 fast-path threads cleanly so they don't keep
             # writing shm during/after subprocess teardown.
             if refresh_threads or shm_writer_thread:

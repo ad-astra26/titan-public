@@ -543,11 +543,10 @@ def self_reflection_worker_main(recv_queue, send_queue, name: str,
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info(
                 "[SelfReflectionWorker] Shutdown received — stopping publisher "
-                "daemon + saving engine state + terminating sandbox + exiting")
+                "daemon + terminating sandbox + exiting")
             stop_evt = state_refs.get("_publisher_stop_event")
             if stop_evt is not None:
                 stop_evt.set()
-            _save_state_on_shutdown(state_refs)
             _terminate_sandbox(state_refs)
             return
 

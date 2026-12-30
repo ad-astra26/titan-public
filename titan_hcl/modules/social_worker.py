@@ -184,6 +184,11 @@ def social_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         state_refs, name, send_queue, titan_id,
         is_canonical_poller=is_canonical_poller)
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    if state_refs.get("social_pressure_meter") is not None:
+        register_shutdown_save(name, state_refs["social_pressure_meter"].save_state)
+
     # === Main loop with bus dispatcher (chunks 9A skeleton + 9D dispatcher) ===
     _main_loop(recv_queue, send_queue, name, state_refs, config,
                state_writer=_state_writer)

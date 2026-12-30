@@ -255,6 +255,13 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
     state["orchestrator"] = orchestrator
     orchestrator.start()
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    # First the drip thread (its progress is on disk after every tick), then the dates and counters.
+    register_shutdown_save(name, orchestrator.stop)
+    if backup is not None:
+        register_shutdown_save(name, backup._save_backup_state)
+
     while True:
         try:
             msg = recv_queue.get(timeout=5.0)
@@ -302,17 +309,6 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[BackupOrchestrator] Shutdown: %s",
                         msg.get("payload", {}).get("reason"))
-            # Stop the drip tick thread (the in-progress drip is already on disk
-            # after every tick → a restart resumes it).
-            with suppress(Exception):
-                orchestrator.stop()
-            # (2) flush-on-MODULE_SHUTDOWN — durably persist the in-memory
-            # tracking state (dedup dates + meditation counters) before exit.
-            try:
-                backup._save_backup_state()
-            except Exception as _sd_err:  # noqa: BLE001
-                logger.warning("[BackupOrchestrator] shutdown state flush failed: %s",
-                               _sd_err)
             break
 
         if msg_type == bus.SAVE_NOW:

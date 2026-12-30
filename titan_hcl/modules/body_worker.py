@@ -312,7 +312,6 @@ def body_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
 
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[BodyWorker] Shutdown: %s", msg.get("payload", {}).get("reason"))
-            _save_body_state(config, severity_multipliers, focus_nudges)
             # Stop S7 fast-path threads cleanly so they don't keep
             # writing shm during/after subprocess teardown.
             if refresh_threads or shm_writer_thread:

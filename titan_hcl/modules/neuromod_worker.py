@@ -500,14 +500,7 @@ def neuromod_worker_main(
             pass
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[NeuromodWorker] Shutdown received — saving + exiting")
-            try:
-                # NeuromodulatorSystem auto-saves periodically; force one final
-                # save to capture latest state.
-                if hasattr(neuromod_system, "_save_state"):
-                    neuromod_system._save_state()
-            except Exception as e:
-                logger.warning("[NeuromodWorker] save on shutdown failed: %s", e)
+            logger.info("[NeuromodWorker] Shutdown received — exiting")
             return
 
         # chunk Q7 — NEUROMOD_EXTERNAL_NUDGE subscriber. Producers

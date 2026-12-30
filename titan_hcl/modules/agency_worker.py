@@ -703,6 +703,10 @@ def agency_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             "surface remains until publisher recovers): %s",
             _pub_init_err, exc_info=True)
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, agency.flush)  # up to four actions wait in memory for the next batch
+
     while True:
         now = time.time()
 
@@ -795,15 +799,7 @@ def agency_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
             continue
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[AgencyWorker] Shutdown received — "
-                        "flushing action history + exiting")
-            # AUDIT fix: flush the batched action history so the
-            # 1-4 actions since the last save_every_n=5 batch aren't lost on
-            # hot-reload / kill-respawn.
-            try:
-                agency.flush()
-            except Exception:  # noqa: BLE001
-                pass
+            logger.info("[AgencyWorker] Shutdown received — exiting")
             return
         if msg_type != bus.QUERY:
             continue

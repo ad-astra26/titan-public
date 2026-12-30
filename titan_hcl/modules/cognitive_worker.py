@@ -583,6 +583,11 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
         COGNITIVE_PERSIST_EVERY_N_EPOCHS,
     )
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: _save_at_the_end(
+        state_refs, _epoch_thread, _epoch_stop_event, _epoch_early_fire_event))
+
     # v0 app-inbox consumer — drains phone→kernel
     # Channel-2 responses/feedback + logs declared availability. Observability ONLY (no
     # self-regulation; that's missions). Best-effort daemon; never fatal.
@@ -665,23 +670,7 @@ def cognitive_worker_main(recv_queue, send_queue, name: str, config: dict) -> No
             pass
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[CognitiveWorker] Shutdown received — stopping epoch driver + persisting state")
-            _epoch_stop_event.set()
-            _epoch_early_fire_event.set()  # unblock the wait in epoch loop
-            _epoch_thread.join(timeout=5.0)
-            _shutdown_coord = state_refs.get("coordinator")
-            if _shutdown_coord is not None and hasattr(
-                    _shutdown_coord, "join_consolidation"):
-                try:
-                    _shutdown_coord.join_consolidation(timeout=15.0)
-                except Exception as _jc_err:
-                    logger.warning(
-                        "[CognitiveWorker] join_consolidation on shutdown "
-                        "failed: %s", _jc_err)
-            try:
-                _persist_engine_state(state_refs)
-            except Exception as _err:
-                logger.warning("[CognitiveWorker] final persist on shutdown failed: %s", _err)
+            logger.info("[CognitiveWorker] Shutdown received — exiting")
             return
 
         try:
@@ -4358,6 +4347,20 @@ def _drive_one_epoch(state_refs: dict, config: dict, *,
     _conscage_pub = state_refs.get("_consciousness_age_publisher")
     if _conscage_pub is not None:
         _conscage_pub.publish(consciousness)
+
+
+def _save_at_the_end(state_refs: dict, epoch_thread, stop_event, early_fire_event) -> None:
+    """The last save: first the threads that still change or write this state come to rest, then it is written."""
+    stop_event.set()
+    early_fire_event.set()  # it may be waiting for its next epoch
+    epoch_thread.join(timeout=5.0)
+    coordinator = state_refs.get("coordinator")
+    if hasattr(coordinator, "join_consolidation"):
+        try:
+            coordinator.join_consolidation(timeout=5.0)  # a dream's own save must not be torn
+        except Exception as err:  # noqa: BLE001
+            logger.warning("[CognitiveWorker] waiting for the dream's save failed: %s", err)
+    _persist_engine_state(state_refs)
 
 
 def _persist_engine_state(state_refs: dict) -> None:

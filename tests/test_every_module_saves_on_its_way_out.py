@@ -1,0 +1,104 @@
+"""Whatever ends a module, a message or a signal alone, it has saved what it learned a moment before."""
+import ast
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+HOUSE = textwrap.dedent("""
+    import importlib, json, os, queue, signal, sys, threading, time
+    name, worker, lesson, kept = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), json.loads(sys.argv[4])
+    from titan_hcl.core import worker_bus_bootstrap
+    from titan_hcl.orchestrator.core import _module_wrapper
+    from titan_hcl.persistence.config import IMWConfig
+    worker_bus_bootstrap.setup_worker_bus = lambda name, recv, send, *a, **k: (recv, send, None)
+    IMWConfig.from_titan_config = classmethod(lambda cls, *a, **k: cls.from_dict({"enabled": False, "mode": "disabled"}))
+
+    class Door(queue.Queue):
+        asked = 0
+        def get(self, *a, **k):
+            if threading.current_thread() is not threading.main_thread():
+                time.sleep(0.05); raise queue.Empty
+            Door.asked += 1
+            if Door.asked <= len(lesson):
+                return lesson[Door.asked - 1]
+            if Door.asked == len(lesson) + 3:
+                # Whatever stands there was saved earlier; only what the end itself writes counts.
+                for f in kept:
+                    if os.path.exists(f): os.remove(f)
+                print("ended by signal", flush=True)
+                os.kill(os.getpid(), signal.SIGTERM); time.sleep(5)
+            time.sleep(0.02); raise queue.Empty
+        def get_nowait(self): return self.get()
+
+    module = importlib.import_module("titan_hcl.modules." + worker)
+    try: _module_wrapper(getattr(module, worker + "_main"), name, Door(), queue.Queue(), {"titan_id": "ENDS", "data_dir": "./data"})
+    finally: os._exit(0)
+""")
+
+
+def _end_by_signal(home: Path, name: str, worker: str, kept: list, lesson=()):
+    """The worker in a house of its own: his code, an empty `data/`, a shared memory of its own."""
+    (home / "data").mkdir()
+    (home / "shm").mkdir()
+    (home / "titan_hcl").symlink_to(REPO / "titan_hcl")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("TITAN_BUS", "TITAN_DATA_DIR"))}
+    env.update(PYTHONPATH=str(home), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS", PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
+    done = subprocess.run([sys.executable, "-c", HOUSE, name, worker, json.dumps(list(lesson)), json.dumps(kept)], cwd=home, env=env,
+                          capture_output=True, text=True, timeout=120, start_new_session=True)
+    words = done.stdout + done.stderr
+    assert "ended by signal" in words, f"{worker} never reached its loop, so this proves nothing:\n{words[-2500:]}"
+    return words
+
+
+@pytest.mark.parametrize("name,worker,kept", [
+    ("hormonal_module", "hormonal_worker", ["data/hormonal_state.json"]),
+    ("ns_module", "ns_worker", ["data/ns_worker_state.json"]),
+    ("neuromod_module", "neuromod_worker", ["data/neuromodulator/neuromodulator_state.json"]),
+    ("body", "body_worker", ["data/body_state.json"]),
+    ("emot_cgn", "emot_cgn_worker", ["data/emot_cgn/primitive_grounding.json", "data/emot_cgn/observation_buffer.npz"]),
+    ("meta_teacher", "meta_teacher_worker", ["data/meta_teacher/adoption_metrics.json", "data/meta_teacher/teacher_counters.json"]),
+    ("language", "language_worker", ["data/teacher_state.json"]),
+    ("social_worker", "social_worker", ["data/social_pressure_state.json"]),
+    ("outer_interface_worker", "outer_interface_worker", ["data/outer_interface_state.json"]),
+    ("self_reflection_worker", "self_reflection_worker", ["data/prediction/novelty_state.json"]),
+    ("cognitive_worker", "cognitive_worker", ["data/reasoning/reasoning_totals.json"]),
+], ids=lambda v: v if isinstance(v, str) and v.endswith("_worker") else "")
+def test_a_module_that_is_ended_by_a_signal_has_saved(tmp_path, name, worker, kept):
+    words = _end_by_signal(tmp_path, name, worker, kept)
+    missing = [f for f in kept if not (tmp_path / f).exists()]
+    assert not missing, f"{worker} left without saving {missing}\n{words[-2500:]}"
+    assert "save FAILED" not in words, words[-2500:]
+
+
+def test_what_it_learned_a_moment_before_is_in_what_it_saved(tmp_path):
+    lesson = {"type": "FILTER_DOWN", "src": "spirit", "dst": "all", "payload": {"multipliers": [1.1, 1.2, 1.3, 1.4, 1.5]}}
+    _end_by_signal(tmp_path, "mind", "mind_worker", ["data/mind_state.json"], [lesson])
+    assert json.loads((tmp_path / "data/mind_state.json").read_text())["severity_multipliers"] == [1.1, 1.2, 1.3, 1.4, 1.5]
+
+
+SAVING = re.compile(r"save|persist|checkpoint|flush|^shutdown$|^close$|stash|dump")
+STILL_OPEN = {"timechain_worker.py: orchestrator.shutdown()"}
+
+
+def test_no_module_saves_only_when_the_message_arrives():
+    """The branch of the shutdown message leaves; the saving is registered with `register_shutdown_save`."""
+    found, branches = set(), 0
+    for path in sorted((REPO / "titan_hcl").rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.If) and re.search(r"==\s*(bus\.)?MODULE_SHUTDOWN\b", ast.unparse(node.test))):
+                continue
+            branches += 1
+            for call in (c for part in node.body for c in ast.walk(part) if isinstance(c, ast.Call)):
+                said = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+                if SAVING.search(said):
+                    found.add(f"{path.name}: {ast.unparse(call)}")
+    assert branches > 30, "the search found hardly a branch, so it proves nothing"
+    assert found == STILL_OPEN

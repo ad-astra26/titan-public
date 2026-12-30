@@ -470,6 +470,10 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
         save_state_cb=_b1_save_state,
     )
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, emot_cgn.save_state)
+
     while True:
         _send_heartbeat(send_queue, name)
 
@@ -600,11 +604,7 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
 
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[EmotCGNWorker] Received MODULE_SHUTDOWN — "
-                        "saving state + stopping heartbeat + exiting")
-            try:
-                emot_cgn.save_state()
-            except Exception as _se:
-                logger.warning("[EmotCGNWorker] save_state on shutdown failed: %s", _se)
+                        "stopping heartbeat + exiting")
             if felt_record is not None:
                 felt_record.stop()
             _hb_stop.set()

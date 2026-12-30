@@ -345,6 +345,8 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
         publisher_cadence_s, kin_signature_cadence_s, kin_society_cadence_s,
         self_exploration_cadence_s, save_recipes_every_s)
 
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: _save_state_on_shutdown(state_refs))
     last_heartbeat_ts = 0.0
     while True:
         now = time.time()
@@ -394,11 +396,10 @@ def outer_interface_worker_main(recv_queue, send_queue, name: str, config: dict)
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info(
                 "[OuterInterfaceWorker] Shutdown received — stopping publisher "
-                "daemon + saving narrator recipes + advisor state + exiting")
+                "daemon + exiting")
             stop_evt = state_refs.get("_publisher_stop_event")
             if stop_evt is not None:
                 stop_evt.set()
-            _save_state_on_shutdown(state_refs)
             return
 
         try:

@@ -124,6 +124,10 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
             "consumers fall back to sync bus.request path: %s",
             _pub_init_err, exc_info=True)
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, verifier.save_counters)
+
     while True:
         # Periodic heartbeat (Guardian liveness + SHM heartbeat)
         now = time.time()
@@ -202,14 +206,7 @@ def output_verifier_worker_main(recv_queue, send_queue, name: str, config: dict)
             continue
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[OutputVerifierWorker] Shutdown received — "
-                        "persisting counters + exiting")
-            # AUDIT fix: flush cumulative verified/rejected counters
-            # so they survive hot-reload / kill-respawn (were lost → reset to 0).
-            try:
-                verifier.save_counters()
-            except Exception:  # noqa: BLE001
-                pass
+            logger.info("[OutputVerifierWorker] Shutdown received — exiting")
             return
         if msg_type != bus.QUERY:
             continue

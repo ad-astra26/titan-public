@@ -9,6 +9,7 @@ from typing import Optional
 
 import pytest
 
+from titan_hcl.core import worker_shutdown
 from titan_hcl import bus
 from titan_hcl.bus import (
     MODULE_HEARTBEAT,
@@ -52,6 +53,10 @@ def tmp_state_file(tmp_path, monkeypatch):
     tmp_file = tmp_path / "sovereignty_state.json"
     monkeypatch.setattr(sov_module, "PERSISTENCE_FILE", str(tmp_file))
     monkeypatch.setenv("TITAN_SHM_ROOT", str(tmp_path / "shm"))
+    # The list of last saves belongs to one process; here each test is one.
+    monkeypatch.setattr(worker_shutdown, "_REGISTRY", [])
+    monkeypatch.setattr(worker_shutdown, "_SAVES_RAN", False)
+    monkeypatch.setattr(worker_shutdown, "_being_obeyed", False)
     return tmp_file
 
 
@@ -72,6 +77,8 @@ class _WorkerHarness:
                     self.recv, self.send, self.name, {})
             except BaseException as e:
                 self.exc = e
+            finally:
+                worker_shutdown.run_shutdown_saves()  # as `_module_wrapper` does at every end
 
         self.thread = threading.Thread(
             target=_run, daemon=True,

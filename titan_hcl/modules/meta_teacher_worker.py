@@ -661,6 +661,12 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
         save_state_cb=_b1_save_state,
     )
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: (
+        _save_adoption_state(data_dir, dict(teacher.adoption_ema_by_domain), SYSTEM_PROMPT_VERSION),
+        _save_teacher_counters(data_dir, teacher.total_critiques, teacher.total_observed)))
+
     while True:
         _send_heartbeat(send_queue, name, state_writer=_state_writer)
 
@@ -731,12 +737,7 @@ def meta_teacher_worker_main(recv_queue, send_queue, name: str, config: dict) ->
             continue
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[MetaTeacher] MODULE_SHUTDOWN — persisting + exiting")
-            _save_adoption_state(
-                data_dir, dict(teacher.adoption_ema_by_domain),
-                SYSTEM_PROMPT_VERSION)
-            _save_teacher_counters(
-                data_dir, teacher.total_critiques, teacher.total_observed)
+            logger.info("[MetaTeacher] MODULE_SHUTDOWN — exiting")
             _hb_stop.set()
             return
 

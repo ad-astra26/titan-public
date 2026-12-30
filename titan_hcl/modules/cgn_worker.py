@@ -258,6 +258,7 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
     # _save_state is idempotent + atomic (also called periodically in-loop).
     from titan_hcl.core.worker_shutdown import register_shutdown_save
     register_shutdown_save(name, lambda: cgn._save_state())
+    register_shutdown_save(name, lambda: _write_full_shm(cgn, shm_writer))
 
     if "reasoning" not in cgn._consumers:
         cgn.register_consumer(CGNConsumerConfig(
@@ -1058,14 +1059,6 @@ def cgn_worker_main(recv_queue, send_queue, name: str, config: dict) -> None:
         elif msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[CGNWorker] Shutdown requested: %s",
                         payload.get("reason", "?"))
-            # Final save before exit
-            try:
-                cgn._save_state()
-                _write_full_shm(cgn, shm_writer)
-                logger.info("[CGNWorker] Final state saved")
-            except Exception as _swallow_exc:
-                swallow_warn('[modules.cgn_worker] cgn_worker_main: cgn._save_state()', _swallow_exc,
-                             key='modules.cgn_worker.cgn_worker_main.line645', throttle=100)
             break
 
 

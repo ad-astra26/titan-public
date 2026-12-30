@@ -221,6 +221,10 @@ def hormonal_worker_main(
 
     last_save_ts = 0.0
     _PERIODIC_SAVE_INTERVAL_S = 30.0
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: hormonal_system.save(
+        os.path.join(project_root, "data", "hormonal_state.json")))
 
     while True:
         now = time.time()
@@ -302,13 +306,7 @@ def hormonal_worker_main(
             pass
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[HormonalWorker] Shutdown received — saving state + exiting")
-            try:
-                state_path = os.path.join(
-                    project_root, "data", "hormonal_state.json")
-                hormonal_system.save(state_path)
-            except Exception as e:
-                logger.warning("[HormonalWorker] save on shutdown failed: %s", e)
+            logger.info("[HormonalWorker] Shutdown received — exiting")
             return
 
         if msg_type == bus.SAVE_NOW:

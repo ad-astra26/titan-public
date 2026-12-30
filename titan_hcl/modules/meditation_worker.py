@@ -1038,6 +1038,10 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
                             "ts": now,
                         })
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: _persist_tracker(publisher.get_tracker()))
+
     # ── Main dispatch loop ───────────────────────────────────────────
     try:
         while True:
@@ -1159,7 +1163,6 @@ def meditation_worker_main(recv_queue, send_queue, name: str,
                     "kernel_ticks=%d count=%d)",
                     request_count, force_end_count, expression_fired_count,
                     kernel_tick_count, publisher.get_count())
-                _persist_tracker(publisher.get_tracker())
                 break
 
     except KeyboardInterrupt:

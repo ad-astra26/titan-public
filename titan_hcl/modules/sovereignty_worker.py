@@ -124,6 +124,10 @@ def sovereignty_worker_main(recv_queue, send_queue, name: str,
     last_state_checkpoint = time.time()  # first checkpoint ~5min after boot
     _ckpt_thread = [None]                 # single-slot non-blocking writer
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, tracker._save_state)
+
     try:
         while True:
             _now_ck = time.time()
@@ -260,13 +264,6 @@ def sovereignty_worker_main(recv_queue, send_queue, name: str,
                     increment_great_cycle_count,
                     tracker._sovereignty_mode, tracker._great_cycle,
                     tracker._total_great_pulses)
-                # Flush state to JSON before exit.
-                try:
-                    tracker._save_state()
-                except Exception as e:
-                    logger.warning(
-                        "[SovereigntyWorker] shutdown _save_state failed: %s",
-                        e)
                 break
 
             # Periodic heartbeat log every 500 events for observability.
@@ -285,18 +282,10 @@ def sovereignty_worker_main(recv_queue, send_queue, name: str,
 
     except KeyboardInterrupt:
         logger.info("[SovereigntyWorker] KeyboardInterrupt — exiting")
-        try:
-            tracker._save_state()
-        except Exception:
-            pass
     except Exception as e:
         logger.error(
             "[SovereigntyWorker] unhandled exception in main loop: %s",
             e, exc_info=True)
-        try:
-            tracker._save_state()
-        except Exception:
-            pass
         raise
     finally:
         stop_event.set()

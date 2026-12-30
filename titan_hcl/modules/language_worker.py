@@ -557,6 +557,12 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         save_state_cb=_b1_save_state,
     )
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    # The words are in the database at once; what only memory holds is the teacher's count since the last lesson.
+    register_shutdown_save(name, lambda: _save_teacher_state(
+        teacher_compositions_since, teacher_last_fire_time, teacher_queue))
+
     while True:
         _send_heartbeat(send_queue, name, state_writer=_state_writer)
 
@@ -985,11 +991,6 @@ def language_worker_main(recv_queue, send_queue, name: str, config: dict) -> Non
         if msg_type == bus.MODULE_SHUTDOWN:
             logger.info("[LanguageWorker] Shutdown requested: %s",
                         msg.get("payload", {}).get("reason", ""))
-            try:
-                _save_teacher_state(teacher_compositions_since,
-                                    teacher_last_fire_time, teacher_queue)
-            except Exception:  # noqa: BLE001
-                pass
             break
 
         # ── QUERY handler (API → language stats) ─────────────────────

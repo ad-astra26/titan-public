@@ -606,6 +606,13 @@ def ns_worker_main(
     impulse_publish_count = 0
     urg_input_read_err_count = 0  # first-fail + every-100th log
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    # Either engine alone is worth saving: `_save_ns_state` writes each one by itself.
+    if flag_on and (impulse_engine is not None or intuition_engine is not None):
+        register_shutdown_save(name, lambda: _save_ns_state(
+            ns_state_path, impulse_engine, intuition_engine))
+
     while True:
         now = time.time()
 
@@ -699,11 +706,7 @@ def ns_worker_main(
             pass
 
         if msg_type == bus.MODULE_SHUTDOWN:
-            logger.info("[NSWorker] Shutdown received — persisting state + exit")
-            if flag_on and (impulse_engine is not None
-                            or intuition_engine is not None):
-                _save_ns_state(
-                    ns_state_path, impulse_engine, intuition_engine)
+            logger.info("[NSWorker] Shutdown received — exiting")
             return
 
         is_epoch_tick = msg_type == getattr(bus, "KERNEL_EPOCH_TICK", "KERNEL_EPOCH_TICK") \

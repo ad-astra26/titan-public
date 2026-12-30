@@ -198,6 +198,11 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
     last_persist = 0.0
     last_heartbeat = 0.0
 
+    # Whatever ends this process, the common wrapper runs this (core/worker_shutdown.py); the shutdown message only leaves.
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, lambda: _persist_state(
+        state_path, aggregated, recent_events, spike_alerts=spike_alerts))
+
     # ── Main loop ────────────────────────────────────────────────────
     while True:
         loop_t0 = time.time()
@@ -213,10 +218,7 @@ def warning_monitor_worker_main(recv_queue, send_queue, name: str,
                         continue
                     _mt = msg.get("type")
                     if _mt == bus.MODULE_SHUTDOWN:
-                        logger.info("[WarningMonitor] MODULE_SHUTDOWN — "
-                                    "persisting state + exiting")
-                        _persist_state(state_path, aggregated, recent_events,
-                                       spike_alerts=spike_alerts)
+                        logger.info("[WarningMonitor] MODULE_SHUTDOWN — exiting")
                         return
                     # ── — MODULE_PROBE_REQUEST handler ──
                     if _mt == bus.MODULE_PROBE_REQUEST and _state_writer is not None:
