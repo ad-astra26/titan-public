@@ -483,8 +483,8 @@ async fn run_one_tick(
 
     // 4. Apply UNIFIED filter_down to spirit content [5:45] (NOT observer).
     let unified_content = {
-        let s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
-        s.unified_spirit_content
+        let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
+        s.unified_spirit_content.take() // a pulse acts once
     };
     if let Some(u) = unified_content {
         // Observer dims [0:5] are NEVER filtered. Content dims [5:45]

@@ -576,8 +576,9 @@ async fn run_one_tick(
     let raw: [f32; 45] = spirit;
 
     let unified_content = {
-        let s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
-        s.unified
+        let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
+        s.last_spirit = raw; // before the pulse: without senses the next tick starts from here
+        s.unified.take() // a pulse acts once
     };
     if let Some(content) = unified_content {
         let mut mults_45 = [1.0_f32; 45];
@@ -586,11 +587,6 @@ async fn run_one_tick(
         apply_multipliers(&mut spirit, &mults_45);
     }
 
-
-    // Cache fresh spirit.
-    if let Ok(mut s) = state.lock() {
-        s.last_spirit = spirit;
-    }
 
     let mut enrichment = [0.0_f32; 45];
     for i in 0..45 {
