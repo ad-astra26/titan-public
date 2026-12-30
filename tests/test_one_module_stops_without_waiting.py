@@ -65,8 +65,8 @@ def _stop(home: Path, what: str, **env) -> dict:
     (home / "shm").mkdir()
     (home / "titan_hcl").symlink_to(REPO / "titan_hcl")
     (home / "house.py").write_text(HOUSE)
-    clean = {k: v for k, v in os.environ.items() if not k.startswith(("TITAN_BUS", "TITAN_DATA_DIR"))}
-    clean.update(PYTHONPATH=str(home), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS",
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("TITAN_BUS")}
+    clean.update(PYTHONPATH=str(home), TITAN_DATA_DIR=str(home / "data"), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS",
                  PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", **env)
     done = subprocess.run([sys.executable, "house.py", what], cwd=home, env=clean, capture_output=True, text=True, timeout=110,
                           start_new_session=True)

@@ -69,8 +69,8 @@ def _full_stop(home: Path, slow: float, budget: float, main_program_writes: bool
     (home / "titan_hcl").symlink_to(REPO / "titan_hcl")
     (home / "house.py").write_text(HOUSE)
     (home / "modules.py").write_text(MODULES)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("TITAN_BUS", "TITAN_DATA_DIR"))}
-    env.update(PYTHONPATH=str(home), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="LAST", TITAN_KERNEL_TITAN_ID="LAST",
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TITAN_BUS")}
+    env.update(PYTHONPATH=str(home), TITAN_DATA_DIR=str(home / "data"), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="LAST", TITAN_KERNEL_TITAN_ID="LAST",
                PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
     done = subprocess.run([sys.executable, "house.py", str(slow), str(budget), *(["writes"] if main_program_writes else [])], cwd=home, env=env, capture_output=True, text=True,
                           timeout=110, start_new_session=True)

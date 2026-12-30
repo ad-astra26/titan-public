@@ -72,8 +72,8 @@ def _ask_the_door(home: Path, new_code: str) -> dict:
     (home / "titan_hcl").symlink_to(REPO / "titan_hcl")
     (home / "house.py").write_text(HOUSE)
     (home / "small.py").write_text(SMALL)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("TITAN_BUS", "TITAN_DATA_DIR"))}
-    env.update(PYTHONPATH=str(home), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="DOOR", TITAN_KERNEL_TITAN_ID="DOOR",
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TITAN_BUS")}
+    env.update(PYTHONPATH=str(home), TITAN_DATA_DIR=str(home / "data"), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="DOOR", TITAN_KERNEL_TITAN_ID="DOOR",
                PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
     done = subprocess.run([sys.executable, "house.py", new_code, str(REPO / "scripts" / "titan_hcl.py")], cwd=home, env=env,
                           capture_output=True, text=True, timeout=110, start_new_session=True)

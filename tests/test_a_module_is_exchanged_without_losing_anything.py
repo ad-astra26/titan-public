@@ -81,8 +81,8 @@ def _exchange(home: Path, way: str, new_code: str = "good", loads: float = 0.0, 
     (home / "titan_hcl").symlink_to(REPO / "titan_hcl")
     (home / "house.py").write_text(HOUSE)
     (home / "small.py").write_text(SMALL.replace("LOADS", str(loads)).replace("SAVES", str(saves)))
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("TITAN_BUS", "TITAN_DATA_DIR"))}
-    env.update(PYTHONPATH=str(home), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS",
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TITAN_BUS")}
+    env.update(PYTHONPATH=str(home), TITAN_DATA_DIR=str(home / "data"), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS",
                PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
     done = subprocess.run([sys.executable, "house.py", way, new_code], cwd=home, env=env, capture_output=True, text=True,
                           timeout=110, start_new_session=True)

@@ -39,6 +39,9 @@ HOUSE = textwrap.dedent("""
         def get_nowait(self): return self.get()
 
     module = importlib.import_module("titan_hcl.modules." + worker)
+    if worker == "social_worker":       # it does its work only when the settings say so, and a clean copy has none
+        read = module.get_params
+        module.get_params = lambda section: {**read(section), **({"social_worker_enabled": True} if section == "microkernel" else {})}
     try: _module_wrapper(getattr(module, worker + "_main"), name, Door(), queue.Queue(), {"titan_id": "ENDS", "data_dir": "./data"})
     finally: os._exit(0)
 """)
@@ -51,8 +54,8 @@ def _end_by_signal(home: Path, name: str, worker: str, kept: list, lesson=(), be
     for file, content in (before or {}).items():
         (home / file).write_text(content)
     (home / "titan_hcl").symlink_to(REPO / "titan_hcl")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("TITAN_BUS", "TITAN_DATA_DIR"))}
-    env.update(PYTHONPATH=str(home), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS", PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TITAN_BUS")}
+    env.update(PYTHONPATH=str(home), TITAN_DATA_DIR=str(home / "data"), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS", PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
     done = subprocess.run([sys.executable, "-c", HOUSE, name, worker, json.dumps(list(lesson)), json.dumps(kept)], cwd=home, env=env,
                           capture_output=True, text=True, timeout=120, start_new_session=True)
     words = done.stdout + done.stderr
