@@ -102,3 +102,11 @@ def test_no_module_saves_only_when_the_message_arrives():
                     found.add(f"{path.name}: {ast.unparse(call)}")
     assert branches > 30, "the search found hardly a branch, so it proves nothing"
     assert found == STILL_OPEN
+
+
+@pytest.mark.parametrize("module", ["mind", "emot_cgn", "sovereignty"])
+def test_the_checker_of_this_rule_knows_the_common_end(module):
+    """`arch_map persistence` guards the same rule by reading the source; it must see a registered save."""
+    said = subprocess.run([sys.executable, str(REPO / "scripts/arch_map.py"), "persistence", f"--module={module}", "--strict"],
+                          cwd=REPO, capture_output=True, text=True, timeout=60)
+    assert said.returncode == 0 and "PASS=1" in said.stdout, said.stdout[-1500:] + said.stderr[-500:]
