@@ -73,6 +73,7 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
         # imw is a reply_only Unix-socket persistence daemon — no SHM lifecycle
         # slot; excluded from the /v6/readiness roster.
         reports_lifecycle_slot=False,
+        writes_for_others=True,
     ))
 
     from titan_hcl.modules.output_verifier_worker import (
@@ -240,6 +241,7 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
         boot_priority="post_boot",
         # Unix-socket persistence daemon — no SHM lifecycle slot.
         reports_lifecycle_slot=False,
+        writes_for_others=True,
     ))
 
     for _w_name, _w_subkey, _w_default_db in (
@@ -278,6 +280,7 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
             start_method="spawn",
             # Unix-socket persistence daemon — no SHM lifecycle slot.
             reports_lifecycle_slot=False,
+            writes_for_others=True,
         ))
 
     # Memory module (FAISS + Kuzu + DuckDB)

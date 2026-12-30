@@ -79,6 +79,7 @@ BOOT_PACING_SWAP_FLOOR_MB = 3072.0 # swap_used above this → box is thrashing �
 BOOT_PACING_CAP_FLOOR = 2          # never drop in-flight below this (keeps progress)
 BOOT_PACING_STAGGER_MAX_S = 4.0    # hard ceiling on the adaptive stagger
 MODULE_STOP_LIMIT_S = 15.0      # a module that has not ended (and saved) this long after its signal is killed
+WRITERS_LAST_S = 10.0          # of a full stop's budget, kept for the writers of the databases: 5 s for their clients, then what is open
 MODULE_LOAD_LIMIT_S = 60.0      # a new process that has not loaded its code by then is sent away; the old one stays
 REENABLE_COOLDOWN_S = 180.0    # 3min (was 600) auto-re-enable cooldown
 MIN_CPU_DELTA_FOR_ALIVE = 1.0   # seconds of CPU time per heartbeat window proves liveness
@@ -1677,40 +1678,13 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
         while time.monotonic() < _save_until:
             time.sleep(0.05)
 
-        # SIGTERM every module at once. THIS is the trigger.
-        for name, info in targets:
-            if info.process is None:
-                continue
-            try:
-                info.process.terminate()
-            except Exception:  # noqa: BLE001
-                pass
-
-        # one shared bounded reap; each join gets whatever is left.
-        for _name, info in targets:
-            if info.process is None:
-                continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            try:
-                info.process.join(timeout=remaining)
-            except Exception:  # noqa: BLE001
-                pass
-
-        # SIGKILL anything still alive. It had the full window; a
-        # survivor here becomes the orphan ExecStopPost would have to kill.
-        for name, info in targets:
-            if info.process is None:
-                continue
-            try:
-                if info.process.is_alive():
-                    logger.warning(
-                        "[Guardian] Module '%s' still alive after the %.0fs "
-                        "drain — SIGKILL", name, budget)
-                    info.process.kill()
-            except Exception:  # noqa: BLE001
-                pass
+        # to 5 — SIGTERM (the trigger), one shared wait, SIGKILL for whoever is still there
+        # first everybody else, then those who write for them, so that a save which goes through a writer
+        # finds it. The writers have time of their own, which nobody before them can use up.
+        writers = [t for t in targets if t[1].spec.writes_for_others]
+        for_writers = min(WRITERS_LAST_S, budget / 3) if writers else 0.0
+        self._end_together([t for t in targets if not t[1].spec.writes_for_others], deadline - for_writers)
+        self._end_together(writers, deadline)
 
         # per-module bookkeeping (queues, state, death-cause logging).
         # The processes are gone, so this is fast.
@@ -1722,6 +1696,23 @@ class Orchestrator(OrchestratorReloadMixin, OrchestratorDepActivationMixin):
                 pass
             stopped += 1
         return stopped
+
+    def _end_together(self, group: list, until: float) -> None:
+        """Ask all of them to end at once, wait for them together, end by force who is left at ``until``."""
+        ours = [(name, info.process) for name, info in group if info.process is not None]
+        for name, process in ours:
+            try:
+                process.terminate()
+            except Exception as e:  # noqa: BLE001 — one that cannot be asked must not keep the others
+                logger.warning("[Guardian] '%s' could not be asked to end: %s", name, e)
+        for name, process in ours:
+            try:
+                process.join(timeout=max(0.0, until - time.monotonic()))
+                if process.is_alive():
+                    logger.warning("[Guardian] Module '%s' still alive at the end of its time — SIGKILL", name)
+                    process.kill()
+            except Exception as e:  # noqa: BLE001
+                logger.warning("[Guardian] waiting for the end of '%s' failed: %s", name, e)
 
     def fast_kill(self, name: str) -> bool:
         """Kill a module at once; it does not get the time to save."""

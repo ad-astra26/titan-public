@@ -110,6 +110,9 @@ class ModuleSpec:
     probe_fn: Optional[Callable] = None
     boot_priority: str = "mandatory"
     reports_lifecycle_slot: bool = True
+    # It writes into a database for the others (the imw-class writers). At a full stop it is asked to end
+    # when all others have ended.
+    writes_for_others: bool = False
 
 
 @dataclass
