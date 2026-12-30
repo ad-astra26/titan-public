@@ -6,6 +6,7 @@ import json
 import logging
 import time
 from typing import List, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -16,16 +17,14 @@ class HybridNetworkClient:
     """
 
     def __init__(self, mood_engine=None, config: dict = None):
-        """Args: mood_engine: Optional MoodEngine reference for DI overrides. config: [network] section from config.toml."""
-        config = config or {}
-        self.rpc_urls = config.get(
-            "public_rpc_urls",
-            [
-                "https://api.mainnet-beta.solana.com",
-                "https://solana-api.projectserum.com",
-            ],
-        )
-        self.premium_rpc = config.get("premium_rpc_url") or None
+        """Args: mood_engine: Optional MoodEngine reference for DI overrides. config: a [network] section of the caller's
+        own (scripts, tests), which stays as it is. Without it: his settings, and a changed server counts from the
+        next question.
+        """
+        from titan_hcl.chain.rpc import HisServers
+        from titan_hcl.params import get_params
+        self._servers = HisServers() if config is None else None
+        config = dict((get_params("network") or {}) if config is None else config)
         self.economy_mode = False
         self.solana_network = config.get("solana_network", "mainnet-beta")
 
@@ -41,6 +40,7 @@ class HybridNetworkClient:
 
         # Solana RPC client (lazy)
         self._rpc_client = None
+        self._rpc_client_from: List[str] = []       # the servers it was chosen from; others are set now: choose again
 
         # Store full config for budget/vault access
         self._config = config
@@ -54,6 +54,20 @@ class HybridNetworkClient:
         self._balance_cache = None  # float SOL, or None until first fetch
         self._balance_cache_ts = 0.0
         self._network_available = False
+
+    @property
+    def _network_settings(self) -> dict:
+        return self._servers._now() if self._servers else self._config
+
+    @property
+    def premium_rpc(self):
+        return self._network_settings.get("premium_rpc_url") or None
+
+    @property
+    def rpc_urls(self) -> list:
+        from titan_hcl.chain.rpc import solana_address
+        return [u for u in (self._network_settings.get("public_rpc_urls") or []) if u] or [
+            solana_address({"solana_network": self.solana_network})]
 
     # -------------------------------------------------------------------------
     # Keypair Management
@@ -103,16 +117,16 @@ class HybridNetworkClient:
     # -------------------------------------------------------------------------
     async def _get_rpc_client(self):
         """Get or create an async Solana RPC client with fallback logic."""
-        if self._rpc_client is not None:
-            return self._rpc_client
-
-        from solana.rpc.async_api import AsyncClient
-
         # Try premium first, then public RPCs
         urls_to_try = []
         if self.premium_rpc:
             urls_to_try.append(self.premium_rpc)
         urls_to_try.extend(self.rpc_urls)
+
+        if self._rpc_client is not None and self._rpc_client_from == urls_to_try:
+            return self._rpc_client
+
+        from solana.rpc.async_api import AsyncClient
 
         for url in urls_to_try:
             try:
@@ -120,8 +134,8 @@ class HybridNetworkClient:
                 # Health check
                 resp = await client.is_connected()
                 if resp:
-                    self._rpc_client = client
-                    logger.info("[Network] Connected to RPC: %s", url)
+                    self._rpc_client, self._rpc_client_from = client, urls_to_try
+                    logger.info("[Network] Connected to RPC: %s", urlsplit(url).hostname)
                     return client
             except Exception as e:
                 logger.debug("[Network] RPC %s unreachable: %s", url, e)
@@ -146,7 +160,7 @@ class HybridNetworkClient:
                 method = getattr(client, method_name)
                 result = await method(*args, **kwargs)
                 # Cache the working client
-                self._rpc_client = client
+                self._rpc_client, self._rpc_client_from = client, urls_to_try
                 return result
             except Exception as e:
                 last_error = e

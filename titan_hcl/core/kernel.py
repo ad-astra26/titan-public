@@ -324,7 +324,7 @@ class TitanKernel:
             from titan_hcl.core.soul import SovereignSoul
             from titan_hcl.core.network import HybridNetworkClient
             network_cfg = self._config.get("network", {})
-            self.network = HybridNetworkClient(config=network_cfg)
+            self.network = HybridNetworkClient()
             self.soul = SovereignSoul(resolved_wallet, self.network, config=network_cfg)
         else:
             self.network = None

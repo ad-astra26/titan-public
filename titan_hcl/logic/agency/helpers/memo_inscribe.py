@@ -15,22 +15,20 @@ class MemoInscribeHelper:
     def __init__(self, rpc_url: str = None, keypair_path: str = None,
                  metabolism=None, shm_reader_bank=None):
         # Read from merged config (config.toml + ~/.titan/secrets.toml) if not explicitly provided
-        if rpc_url is None or keypair_path is None:
-            try:
-                from titan_hcl.chain.rpc import solana_address
-                net_cfg = get_params("network")
-                if rpc_url is None:
-                    rpc_url = solana_address(net_cfg)
-                if keypair_path is None:
-                    keypair_path = net_cfg.get("wallet_keypair_path", "data/titan_identity_keypair.json")
-            except Exception:
-                rpc_url = rpc_url or "https://api.mainnet-beta.solana.com"
-                keypair_path = keypair_path or "data/titan_identity_keypair.json"
-        self._rpc_url = rpc_url
+        if rpc_url is None:
+            from titan_hcl.chain.rpc import HisServers
+            rpc_url = HisServers().address          # asked each time: a changed server counts from the next memo
+        self._server = rpc_url
+        if keypair_path is None:
+            keypair_path = (get_params("network") or {}).get("wallet_keypair_path", "data/titan_identity_keypair.json")
         self._keypair_path = keypair_path
         self._inscription_count = 0
         self._metabolism = metabolism
         self._shm_reader_bank = shm_reader_bank
+
+    @property
+    def _rpc_url(self) -> str:
+        return self._server() if callable(self._server) else self._server
 
     @property
     def name(self) -> str:

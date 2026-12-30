@@ -138,7 +138,7 @@ def backup_orchestrator_main(recv_queue, send_queue, name: str, config: dict) ->
     if mode == "mainnet_arweave":
         try:
             from titan_hcl.core.network import HybridNetworkClient
-            backup_network = HybridNetworkClient(config=net_cfg)
+            backup_network = HybridNetworkClient()
             logger.info(
                 "[BackupWorker] ZK-Vault network client wired (in-process, identity keypair)")
         except Exception as e:

@@ -9,7 +9,7 @@ import os
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Literal, Optional, Union
+from typing import Callable, Literal, Optional, Union
 
 from titan_hcl.chain.no_key_leaves import refuse_key_material
 
@@ -89,17 +89,21 @@ class ArweaveChainProvider(ChainProvider):
     `ArweaveStore`'s upload/fetch I/O.
     """
 
-    def __init__(self, *, keypair_path: str, network: str, rpc_url: str = "",
+    def __init__(self, *, keypair_path: str, network: str, rpc_url: "str | Callable[[], str]" = "",
                  network_client=None, vault_program_id: Optional[str] = None):
         self._keypair_path = keypair_path
         self._network = (network or "devnet").strip().lower()
-        self._rpc_url = rpc_url
+        self._server = rpc_url          # a callable: asked each time (`rpc.HisServers`)
         self._devnet = self._network not in ("mainnet", "mainnet-beta")
         # Solana TRUST plane: the signer/sender (a HybridNetworkClient
         # exposing `.pubkey` + `.send_sovereign_transaction`). `commit_memo`
         # REQUIRES it; reads (`read_memo`/`list_memos`) need only `rpc_url`.
         self._network_client = network_client
         self._vault_program_id = vault_program_id
+
+    @property
+    def _rpc_url(self) -> str:
+        return self._server() if callable(self._server) else self._server
 
     # ── put ──
     async def put(self, src: PutSource, *,

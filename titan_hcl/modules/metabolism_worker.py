@@ -158,8 +158,7 @@ def _init_metabolism(config: dict, titan_id: str):
 
     try:
         from titan_hcl.core.network import HybridNetworkClient as Network
-        network_cfg = (get_params("network") or {})
-        network = Network(config=network_cfg)
+        network = Network()
     except Exception as e:
         logger.error(
             "[MetabolismWorker] Network init failed: %s — controller "

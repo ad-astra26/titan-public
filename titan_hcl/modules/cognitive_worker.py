@@ -1361,17 +1361,16 @@ def _init_cognitive_engines(config: dict, send_queue) -> dict:
 
     # ── WalletObserver (DI:/I:/Donation detection) ──
     try:
-        from titan_hcl.chain.rpc import solana_address
+        from titan_hcl.chain.rpc import HisServers
         from titan_hcl.logic.wallet_observer import WalletObserver
         _net_cfg = get_params("network") or {}
         _titan_pubkey = _net_cfg.get("titan_pubkey", "")
         _maker_pubkey = _net_cfg.get("maker_pubkey", "")
-        _rpc_url = solana_address(_net_cfg)
         if _titan_pubkey and _maker_pubkey:
             wallet_observer = WalletObserver(
                 titan_pubkey=_titan_pubkey,
                 maker_pubkey=_maker_pubkey,
-                rpc_url=_rpc_url,
+                rpc_url=HisServers().address,
                 poll_interval=30.0,
             )
             logger.info(

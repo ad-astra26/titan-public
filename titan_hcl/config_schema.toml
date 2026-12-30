@@ -219,8 +219,8 @@
 "mood_engine.update_interval_seconds" = {type="int", constraint=">=0", reload="hot", owner=["metabolism"], sensitive=false}
 "network.helius_rpc_url" = {type="str", constraint="", reload="restart_required", owner=["kernel", "backup"], sensitive=false}
 "network.maker_pubkey" = {type="str", constraint="", reload="restart_required", owner=["kernel", "backup"], sensitive=false}
-"network.premium_rpc_url" = {type="str", constraint="", reload="restart_required", owner=["kernel", "backup"], sensitive=false}
-"network.public_rpc_urls" = {type="list", constraint="", reload="restart_required", owner=["kernel", "backup"], sensitive=false}
+"network.premium_rpc_url" = {type="str", constraint="", reload="hot", owner=["kernel", "backup"], sensitive=false}
+"network.public_rpc_urls" = {type="list", constraint="", reload="hot", owner=["kernel", "backup"], sensitive=false}
 "network.solana_network" = {type="str", constraint="", reload="restart_required", owner=["kernel", "backup"], sensitive=false}
 "network.vault_program_id" = {type="str", constraint="", reload="restart_required", owner=["kernel", "backup"], sensitive=false}
 "network.wallet_keypair_path" = {type="str", constraint="", reload="restart_required", owner=["kernel", "backup"], sensitive=false}

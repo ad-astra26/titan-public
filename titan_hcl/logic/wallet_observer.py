@@ -3,7 +3,7 @@ import base64
 import json
 import logging
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -15,12 +15,12 @@ class WalletObserver:
         self,
         titan_pubkey: str,
         maker_pubkey: str,
-        rpc_url: str = "https://api.mainnet-beta.solana.com",
+        rpc_url: "str | Callable[[], str]" = "https://api.mainnet-beta.solana.com",
         poll_interval: float = 30.0,
     ):
         self._titan_pubkey = titan_pubkey
         self._maker_pubkey = maker_pubkey
-        self._rpc_url = rpc_url
+        self._server = rpc_url
         self._poll_interval = poll_interval
 
         # Track last seen signature to avoid reprocessing
@@ -33,6 +33,10 @@ class WalletObserver:
 
         logger.info("[WalletObserver] Initialized for %s... (maker=%s..., poll=%ds)",
                     titan_pubkey[:12], maker_pubkey[:12], int(poll_interval))
+
+    @property
+    def _rpc_url(self) -> str:
+        return self._server() if callable(self._server) else self._server
 
     def should_poll(self) -> bool:
         """Check if enough time has passed since last poll."""

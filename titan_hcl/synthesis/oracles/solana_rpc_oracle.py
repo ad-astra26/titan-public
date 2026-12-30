@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import requests
 
@@ -43,6 +43,7 @@ class SolanaRpcOracle:
         *,
         rpc_url: Optional[str] = None,
         fallback_urls: Optional[list[str]] = None,
+        servers: Optional[Callable[[], list[str]]] = None,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         per_call_cost_sol: float = DEFAULT_PER_CALL_COST_SOL,
     ):
@@ -54,9 +55,14 @@ class SolanaRpcOracle:
             urls.append(rpc_url)
         if fallback_urls:
             urls.extend(u for u in fallback_urls if u and u != rpc_url)
-        self._urls: tuple[str, ...] = tuple(urls)
+        self._fixed_urls: tuple[str, ...] = tuple(urls)
+        self._servers = servers         # asked each time, instead of a fixed list (`chain.rpc.HisServers`)
         self._timeout_s = float(timeout_s)
         self._per_call_cost_sol = float(per_call_cost_sol)
+
+    @property
+    def _urls(self) -> tuple[str, ...]:
+        return tuple(self._servers()) if self._servers else self._fixed_urls
 
     @property
     def urls(self) -> tuple[str, ...]:

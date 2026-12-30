@@ -402,7 +402,7 @@ def _build_network_client(config: dict):
     — monkeypatched in tests).
     """
     from titan_hcl.core.network import HybridNetworkClient
-    return HybridNetworkClient(config=get_params("network") or {})
+    return HybridNetworkClient()
 
 
 async def _upload_and_mint(*, config, date, entry_hash, cumulative_hash,
