@@ -44,10 +44,12 @@ HOUSE = textwrap.dedent("""
 """)
 
 
-def _end_by_signal(home: Path, name: str, worker: str, kept: list, lesson=()):
+def _end_by_signal(home: Path, name: str, worker: str, kept: list, lesson=(), before=None):
     """The worker in a house of its own: his code, an empty `data/`, a shared memory of its own."""
     (home / "data").mkdir()
     (home / "shm").mkdir()
+    for file, content in (before or {}).items():
+        (home / file).write_text(content)
     (home / "titan_hcl").symlink_to(REPO / "titan_hcl")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("TITAN_BUS", "TITAN_DATA_DIR"))}
     env.update(PYTHONPATH=str(home), TITAN_SHM_ROOT=str(home / "shm"), TITAN_ID="ENDS", TITAN_KERNEL_TITAN_ID="ENDS", PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1")
@@ -82,6 +84,30 @@ def test_what_it_learned_a_moment_before_is_in_what_it_saved(tmp_path):
     lesson = {"type": "FILTER_DOWN", "src": "spirit", "dst": "all", "payload": {"multipliers": [1.1, 1.2, 1.3, 1.4, 1.5]}}
     _end_by_signal(tmp_path, "mind", "mind_worker", ["data/mind_state.json"], [lesson])
     assert json.loads((tmp_path / "data/mind_state.json").read_text())["severity_multipliers"] == [1.1, 1.2, 1.3, 1.4, 1.5]
+
+
+def test_a_module_that_ends_before_it_did_anything_keeps_what_it_knew(tmp_path):
+    """`expression_worker` reads his crossings at the first use; ended before that, it wrote "nothing" over them."""
+    file = "data/edge_detector_state.json"
+    knew = {"composite_meta_cgn": {"crossed": {"social": True}, "seen": ["social"], "max": {"social": 0.8}}, "coherence_gain": {"seen": ["a"]}}
+    words = _end_by_signal(tmp_path, "expression_worker", "expression_worker", [], before={file: json.dumps({"schema_version": 1, "detectors": knew})})
+    assert json.loads((tmp_path / file).read_text())["detectors"] == knew, words[-1500:]
+
+
+def test_no_module_saves_only_after_its_loop():
+    """A signal that arrives while a message is worked on leaves the loop without passing the lines after it."""
+    found, loops = set(), 0
+    for path in sorted((REPO / "titan_hcl/modules").glob("*.py")):
+        source = path.read_text()
+        for main in (f for f in ast.parse(source).body if isinstance(f, ast.FunctionDef) and f.name.endswith("_main")):
+            at = [i for i, line in enumerate(main.body) if isinstance(line, ast.While)]
+            loops += bool(at)
+            for call in (c for line in main.body[at[-1] + 1:] for c in ast.walk(line) if isinstance(c, ast.Call)) if at else ():
+                said = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+                if re.search(r"save|persist|checkpoint|flush", said) and "register_shutdown_save(" not in source:
+                    found.add(f"{path.name}: {said}")
+    assert loops > 20, "the search found hardly a loop, so it proves nothing"
+    assert not found
 
 
 SAVING = re.compile(r"save|persist|checkpoint|flush|^shutdown$|^close$|stash|dump")

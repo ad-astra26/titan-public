@@ -143,6 +143,20 @@ class _CompositeMetaCgnEdgeHolder:
             pass
         return {}
 
+    def save(self, crossings: dict | None = None) -> None:
+        """Write the crossings beside what else stands in the file. Before the first use they are not read yet, so there
+        is nothing to write, and "nothing" must not replace what he knew.
+        """
+        crossings = crossings or self.state_dict()
+        if not crossings:
+            return
+        from titan_hcl.logic.edge_detector_persistence import (
+            load_edge_detector_state, save_edge_detector_state,
+        )
+        kept = load_edge_detector_state()
+        kept["composite_meta_cgn"] = crossings
+        save_edge_detector_state(kept)
+
     def _lazy_init(self) -> None:
         try:
             from titan_hcl.logic.meta_cgn import EdgeDetector
@@ -499,6 +513,8 @@ def expression_worker_main(recv_queue, send_queue, name: str,
 
     # === MODULE-IFIC: META-CGN EdgeDetector holder ===
     edge_holder = _CompositeMetaCgnEdgeHolder()
+    from titan_hcl.core.worker_shutdown import register_shutdown_save
+    register_shutdown_save(name, edge_holder.save)
 
     # Pi-monitor developmental_age + dream-state cache. These are bus-
     # event-driven (DREAM_STATE_CHANGED) or implicit defaults (developmental
@@ -608,26 +624,10 @@ def expression_worker_main(recv_queue, send_queue, name: str,
         if (now - last_state_checkpoint > _STATE_CHECKPOINT_INTERVAL_S
                 and (_ckpt_thread[0] is None or not _ckpt_thread[0].is_alive())):
             last_state_checkpoint = now
-            try:
-                _edge_snapshot = edge_holder.state_dict()
-            except Exception:  # noqa: BLE001
-                _edge_snapshot = None
-            if _edge_snapshot is not None:
-                def _do_ckpt(_snap=_edge_snapshot):
-                    try:
-                        from titan_hcl.logic.edge_detector_persistence import (
-                            save_edge_detector_state, load_edge_detector_state,
-                        )
-                        blob = load_edge_detector_state() or {}
-                        blob["composite_meta_cgn"] = _snap
-                        save_edge_detector_state(blob)
-                    except Exception as _ckpt_err:  # noqa: BLE001
-                        logger.warning(
-                            "[ExpressionWorker] periodic checkpoint failed: %s",
-                            _ckpt_err)
-                _ckpt_thread[0] = threading.Thread(
-                    target=_do_ckpt, daemon=True, name="expression-checkpoint")
-                _ckpt_thread[0].start()
+            _ckpt_thread[0] = threading.Thread(
+                target=edge_holder.save, args=(edge_holder.state_dict(),),
+                daemon=True, name="expression-checkpoint")
+            _ckpt_thread[0].start()
 
         try:
             msg = recv_queue.get(timeout=_POLL_INTERVAL_S)
@@ -672,18 +672,7 @@ def expression_worker_main(recv_queue, send_queue, name: str,
             break
 
         if msg_type == bus.SAVE_NOW:
-            # Persist EdgeDetector state. Best-effort.
-            try:
-                from titan_hcl.logic.edge_detector_persistence import (
-                    save_edge_detector_state, load_edge_detector_state,
-                )
-                blob = load_edge_detector_state() or {}
-                blob["composite_meta_cgn"] = edge_holder.state_dict()
-                save_edge_detector_state(blob)
-            except Exception as _saverr:
-                logger.debug(
-                    "[ExpressionWorker] SAVE_NOW EdgeDetector persist "
-                    "raised: %s", _saverr)
+            edge_holder.save()
             continue
 
         if msg_type == bus.KERNEL_EPOCH_TICK:
@@ -758,19 +747,5 @@ def expression_worker_main(recv_queue, send_queue, name: str,
             "[ExpressionWorker] Unhandled msg_type=%s — ignoring", msg_type)
 
     # === Clean shutdown ===
-    logger.info(
-        "[ExpressionWorker] Exiting — stopping publisher thread + EdgeDetector "
-        "persist")
     _periodic_stop.set()
-    try:
-        from titan_hcl.logic.edge_detector_persistence import (
-            save_edge_detector_state, load_edge_detector_state,
-        )
-        blob = load_edge_detector_state() or {}
-        blob["composite_meta_cgn"] = edge_holder.state_dict()
-        save_edge_detector_state(blob)
-    except Exception as _saverr:
-        logger.debug(
-            "[ExpressionWorker] shutdown EdgeDetector persist raised: %s",
-            _saverr)
     logger.info("[ExpressionWorker] Exit complete")
