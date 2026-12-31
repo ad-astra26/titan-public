@@ -201,6 +201,32 @@ async def test_inject_memory_alias_returns_dict(proxy, stub_bus):
     assert result["weight"] == 5.25
 
 
+@pytest.mark.asyncio
+async def test_his_answer_comes_back_through_the_broker(proxy, stub_bus):
+    """The main program waits for the answer of the memory module, a program of its own: the broker hands it on only
+    when it is on the list.
+    """
+    from titan_hcl.core.kernel import TITAN_HCL_BROADCAST_TOPICS
+
+    class _Memory:
+        async def inject_memory(self, text, source, weight, neuromod_context):
+            return {"node_id": 7, "weight": weight, "status": "persistent", "cognified": True}
+    ctx, sent = _make_worker_ctx(_Memory())
+
+    def the_memory_module():
+        while not (asked := [m for m in stub_bus.published if m["type"] == bus.MEMORY_INGEST_REQUEST]):
+            time.sleep(0.01)
+        _handle_memory_ingest_request(asked[0], ctx)
+        answer = sent.get_nowait()
+        if answer["type"] in TITAN_HCL_BROADCAST_TOPICS:      # the broker's rule for "all" (titan-bus/src/broker.rs)
+            stub_bus.publish(answer)
+    module = threading.Thread(target=the_memory_module, daemon=True)
+    module.start()
+    kept = await proxy.inject_memory("We spoke of the sea.", source="@elara", timeout=2.0)
+    module.join(2.0)
+    assert (kept["success"], kept["node_id"], kept["source"]) == (True, 7, "@elara")
+
+
 # ── Concurrent requests ─────────────────────────────────────────────────────
 
 

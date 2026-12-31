@@ -48,6 +48,7 @@ TITAN_HCL_BROADCAST_TOPICS: tuple[str, ...] = (
     "ASSESSMENT_STATS",                 # agency_worker → AssessmentProxy.update_cached_stats
     "AGENCY_READY",                     # agency_worker boot → ExpressionTranslator helpers list
     "INTROSPECT_REQUEST",               # self_learning → _agency_loop._forward_introspect_request
+    "MEMORY_INGEST_COMPLETED",          # memory → MemoryProxy: a memory given to him is kept
     "META_REASONING_STATS_UPDATED",     # meta_cgn block → outer_spirit dim formulas
     "LANGUAGE_STATS_UPDATED",           # vocab_total / composition_level → outer_mind
     "OUTPUT_VERIFIER_STATS",            # verified/rejected counts → outer_spirit
