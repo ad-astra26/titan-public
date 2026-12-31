@@ -96,6 +96,28 @@ def test_what_he_made_himself_goes_through_the_same_door(home, refs, him, titan_
     assert len(np.frombuffer(line["measured"], "<f4")) == 15
 
 
+def test_a_work_from_his_search_for_balance_stands_beside_what_was_out_of_balance(home, refs, him, titan_data_dir):  # noqa: F811
+    """The main program tells of the act, the outer interface looks at the work, the record keeps both: under one
+    name and one moment.
+    """
+    from titan_hcl.core.plugin import TitanHCL
+    told, picture = _Bus(), titan_data_dir / "a.png"
+    picture.write_bytes(base64.b64decode(_picture()))
+
+    async def he_paints(intent):
+        return {"helper": "art_generate", "success": True, "impulse_id": intent["impulse_id"], "posture": intent["posture"], "ts": time.time(), "work": str(picture)}
+    he = SimpleNamespace(bus=told, _agency=SimpleNamespace(handle_intent=he_paints), _agency_assessment=None, _interface_advisor_reader=None, _expression_translator=None,
+                         _feedback_router=None, _inner_memory=SimpleNamespace(record_action_chain=lambda **_: None, record_event=lambda *_, **__: None),
+                         _write_down_work=lambda work: str(picture), _proxies={})
+    impulse = bus.make_msg(bus.IMPULSE, "ns", "all", {"impulse_id": 7, "posture": "create", "urgency": 0.2, "source_layer": "mind", "source_dims": [["mind", 2]]})
+    asyncio.run(TitanHCL._handle_impulse(he, impulse))
+    ended = [m for m in told if m["type"] == bus.ACTION_RESULT]
+    line, = _keep(titan_data_dir, [*ended, *_observed(refs, *ended)], lambda a: a)
+    with sqlite3.connect(f"file:{titan_data_dir / 'felt_record.db'}?mode=ro", uri=True) as c:
+        wish, = c.execute("SELECT asked_by, at FROM wishes")
+    assert (line["drive"], line["wish"]) == wish == ("mind out of balance", impulse["ts"])
+
+
 def test_a_photo_on_telegram_comes_through_the_same_door(door, home, monkeypatch, titan_data_dir):  # noqa: F811
     client, sent = door
     from titan_hcl import channels

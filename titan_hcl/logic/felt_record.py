@@ -116,6 +116,16 @@ def balance_of(x: np.ndarray) -> list[float]:
     return [float(np.mean(1 - x[:, a:b].var(1) / 0.25)) for a, b in zip(edges, edges[1:])]
 
 
+def whose_wish(act: dict) -> tuple:
+    """When the wish began that an act of his fulfils, and what asked for it: a drive, or a part of him out of
+    balance. (None, None): nobody told.
+    """
+    imbalance = act.get("asked_by")
+    if act.get("wish") or not imbalance:
+        return act.get("wish"), act.get("drive")
+    return imbalance["at"], f"{imbalance['layer']} out of balance"
+
+
 class FeltRecord:
     def __init__(self, bank, titan_id: str | None = None):
         self.bank, self.path = bank, resolve_data_path("felt_record.db")
@@ -178,11 +188,11 @@ class FeltRecord:
                 lines.append((it["ts"], it["composite"], None, it.get("urge"), None, None, None))
                 continue
             end = ("done" if it.get("success") else "failed", it.get("helper"), it.get("ts"))
-            imbalance = it.get("asked_by")
-            if it.get("wish"):
-                lines.append((it["wish"], it["drive"], json.dumps(it["because"]) if it.get("because") else None, it.get("urge"), *end))
-            elif imbalance:
-                lines.append((imbalance["at"], f"{imbalance['layer']} out of balance", json.dumps(imbalance["dims"]), imbalance["urgency"], *end))
+            wish, drive = whose_wish(it)
+            if wish:
+                imbalance = {} if it.get("wish") else it["asked_by"]
+                because = imbalance.get("dims") or it.get("because")
+                lines.append((wish, drive, json.dumps(because) if because else None, imbalance.get("urgency", it.get("urge")), *end))
         if answers:
             with closing(self._open()) as c, c:
                 c.executemany("INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?, ?, ?, ?, ?)", answers)

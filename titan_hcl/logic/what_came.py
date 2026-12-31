@@ -9,6 +9,7 @@ from typing import Optional
 
 from titan_hcl import bus
 from titan_hcl.core.shadow_data_dir import resolve_data_path
+from titan_hcl.logic.felt_record import whose_wish
 from titan_hcl.modules.media_worker import AUDIO_EXTS, IMAGE_EXTS, _perceive_audio_15d, _perceive_image_30d
 
 HIMSELF = "himself"
@@ -36,7 +37,8 @@ def observe(msg: dict) -> Optional[dict]:
     if msg.get("type") == bus.ACTION_RESULT:
         if not (it.get("success") and it.get("work")):
             return None
-        path, answer = Path(it["work"]), {"who": HIMSELF, "file": it["work"], "drive": it.get("drive"), "wish": it.get("wish")}
+        wish, drive = whose_wish(it)
+        path, answer = Path(it["work"]), {"who": HIMSELF, "file": it["work"], "drive": drive, "wish": wish}
     else:
         path, answer = Path(resolve_data_path(it["file"])), {k: it.get(k) for k in ("who", "file", "drive", "wish", "to_work")}
     kind = kind_of(path.suffix.lower())
