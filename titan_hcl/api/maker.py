@@ -95,6 +95,7 @@ async def inject_memory(request: Request):
 
     text = body.get("text", "").strip()
     weight = float(body.get("weight", 5.0))
+    source = str(body.get("source") or "maker").strip()
 
     if not text:
         return {"status": "error", "detail": "text is required."}
@@ -103,7 +104,7 @@ async def inject_memory(request: Request):
         return {"status": "error", "detail": "weight must be between 1.0 and 10.0."}
 
     try:
-        result = await titan_state.memory.inject_memory(text, source="maker", weight=weight)
+        result = await titan_state.memory.inject_memory(text, source=source, weight=weight)
 
         # Emit event for WebSocket subscribers
         if hasattr(plugin, "event_bus"):

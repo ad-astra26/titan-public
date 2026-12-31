@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import re
 import time
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -449,9 +450,10 @@ class TieredMemoryGraph:
         self._persist_node(node)
         return "pending"
 
-    def find_similar_mempool_node(self, text: str, threshold: float = 0.6) -> Optional[int]:
-        """Find a mempool node semantically similar to the given text. Returns node_id if found above threshold, None
-        otherwise. Used for topic-based reinforcement during add_to_mempool.
+    def find_similar_mempool_node(self, text: str, source_id: str, threshold: float = 0.6) -> Optional[int]:
+        """Find a mempool node of the same person semantically similar to the given text: what two people say is never
+        one memory, however alike it is. Returns node_id if found above threshold, None otherwise. Used for topic-
+        based reinforcement during add_to_mempool.
         """
         if not self._mempool_embeddings:
             return None
@@ -464,7 +466,8 @@ class TieredMemoryGraph:
         for node_id, emb in self._mempool_embeddings.items():
             if node_id not in self._node_store:
                 continue
-            if self._node_store[node_id].get("status") != "mempool":
+            node = self._node_store[node_id]
+            if node.get("status") != "mempool" or node.get("source_id") != source_id:
                 continue
             dot = float(np.dot(query_emb, emb))
             norm = float(np.linalg.norm(query_emb) * np.linalg.norm(emb))
@@ -831,13 +834,14 @@ class TieredMemoryGraph:
             self._node_store[identity_node_id] = id_node
             self._persist_node(id_node)
 
-        # Check for similar existing mempool node → reinforce instead of duplicate
+        # The same person again on the same topic → reinforce instead of duplicate
         combined_text = f"{user_prompt} {agent_response}"
-        similar_id = self.find_similar_mempool_node(combined_text, threshold=0.7)
+        similar_id = self.find_similar_mempool_node(combined_text, identity_node_id, threshold=0.7)
         if similar_id is not None:
             self.reinforce_mempool_node(similar_id)
-            # Append the new response context to the existing node
+            # Append what was said and what he answered to the existing node
             existing = self._node_store[similar_id]
+            existing["user_prompt"] = f"{existing.get('user_prompt', '')} | {user_prompt}"
             existing["agent_response"] = f"{existing.get('agent_response', '')} | {agent_response}"
             # EEL A1: a research answer that dedups into an existing
             # node still carries its provenance — merge the tag(s) + stamp source.
@@ -1061,7 +1065,7 @@ class TieredMemoryGraph:
         node = {
             "id": node_id,
             "type": "MemoryNode",
-            "user_prompt": f"[{source.upper()}_INJECTION] {text}",
+            "user_prompt": f"[{re.sub('[^A-Z]+', '_', source.upper()).strip('_')}_INJECTION] {text}",
             "agent_response": text,
             "source_id": f"identity_{source}",
             "status": "persistent",
