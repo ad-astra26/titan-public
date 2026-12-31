@@ -1,7 +1,7 @@
 """What somebody said to him is remembered as theirs, in their words, never as another person's."""
 from __future__ import annotations
 
-import asyncio
+import secrets
 import threading
 from types import SimpleNamespace
 
@@ -12,6 +12,9 @@ from fastapi.testclient import TestClient
 
 from titan_hcl.api import maker
 from titan_hcl.api.dashboard import _is_internal_injection
+from titan_hcl.api.events import EventBus
+from titan_hcl.core.kernel import KERNEL_RPC_EXPOSED_METHODS
+from titan_hcl.core.kernel_rpc import KernelRPCClient, KernelRPCServer
 from titan_hcl.core.memory import TieredMemoryGraph
 from titan_hcl.modules import memory_worker
 
@@ -21,6 +24,19 @@ def his(tmp_path, monkeypatch):
     memory = TieredMemoryGraph(config={"data_dir": str(tmp_path)})
     monkeypatch.setattr(memory, "_embed_text", lambda text: np.ones(8, np.float32))      # everything is about the same
     return memory
+
+
+@pytest.fixture
+def main_program(his):
+    """What the API holds of him: a line into the main program, which has the memory."""
+    name = "TEST_" + secrets.token_hex(4)
+    server = KernelRPCServer(plugin_ref=SimpleNamespace(memory=his, event_bus=EventBus()), titan_id=name, exposed_methods=KERNEL_RPC_EXPOSED_METHODS)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    line = KernelRPCClient(titan_id=name, connect_timeout_s=5.0)
+    line.connect()
+    yield line.get_plugin_proxy()
+    line.close()
+    server.stop()
 
 
 def _hears(memory, who, said, answer):
@@ -50,9 +66,9 @@ def test_more_of_the_same_from_one_person_is_one_memory_with_all_that_was_said(h
 
 
 @pytest.mark.parametrize("sent, name", [({"source": "@elara_thinks"}, "identity_@elara_thinks"), ({}, "identity_maker")])
-def test_what_is_put_into_his_memory_carries_the_name_of_who_gave_it(his, monkeypatch, sent, name):
-    monkeypatch.setattr(maker, "_get_plugin", lambda request: SimpleNamespace(memory=his))
+def test_what_is_put_into_his_memory_carries_the_name_of_who_gave_it(his, main_program, sent, name):
     app = FastAPI()
+    app.state.titan_hcl = main_program
     app.include_router(maker.router)
     app.dependency_overrides = {d.dependency: (lambda: None) for d in maker.router.dependencies}
     before = set(his._node_store)

@@ -224,3 +224,37 @@ def test_authkey_generation_is_random():
     k2 = generate_authkey()
     assert k1 != k2
     assert len(k1) == 32
+
+
+@pytest.mark.parametrize("name", ["maker", "webhook"])
+def test_no_endpoint_awaits_the_main_program_directly(name):
+    """"""
+    import re
+    from importlib import import_module
+    from pathlib import Path
+    text = Path(import_module(f"titan_hcl.api.{name}").__file__).read_text()
+    assert "return request.app.state.titan_hcl" in text and re.findall(r"await (?:titan_state|plugin|social_graph)\.\S+", text) == []
+
+
+def test_an_answer_over_the_line_leaves_other_requests_free():
+    """`ask` waits beside the event loop, and takes an answer as well as a promise of one."""
+    import asyncio
+    from titan_hcl.core.kernel_rpc import ask
+    beats = []
+
+    async def beat():
+        for _ in range(10):
+            beats.append(time.time())
+            await asyncio.sleep(0.02)
+
+    async def promise():
+        return "promised"
+
+    async def both():
+        waiting = asyncio.create_task(beat())
+        answers = await ask(lambda: time.sleep(0.3) or "answer"), await ask(promise)
+        await waiting
+        return answers
+    started = time.time()
+    assert asyncio.run(both()) == ("answer", "promised")
+    assert sum(b - started < 0.28 for b in beats) >= 5

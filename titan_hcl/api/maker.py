@@ -5,6 +5,7 @@ from fastapi import APIRouter, Request, Depends
 
 from .auth import verify_maker_auth
 from titan_hcl import bus
+from titan_hcl.core.kernel_rpc import ask
 from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
@@ -37,11 +38,11 @@ async def submit_directive(request: Request):
         return {"status": "error", "detail": "memo_data is required."}
 
     try:
-        result = await titan_state.commands.evolve_soul(memo_data, memo_signature)
+        result = await ask(titan_state.commands.evolve_soul, memo_data, memo_signature)
 
         # Emit event for WebSocket subscribers
         if hasattr(plugin, "event_bus"):
-            await plugin.event_bus.emit("directive_update", {
+            await ask(plugin.event_bus.emit, "directive_update", {
                 "memo_data": memo_data[:200],
                 "result": result,
                 "new_gen": titan_state.soul.current_gen,
@@ -69,7 +70,7 @@ async def trigger_divine_inspiration(request: Request):
         titan_state.mood_engine.force_zen()
 
         if hasattr(plugin, "event_bus"):
-            await plugin.event_bus.emit("divine_inspiration", {
+            await ask(plugin.event_bus.emit, "divine_inspiration", {
                 "source": "maker_api",
                 "mood_before": titan_state.mood_engine.previous_mood,
             })
@@ -104,11 +105,11 @@ async def inject_memory(request: Request):
         return {"status": "error", "detail": "weight must be between 1.0 and 10.0."}
 
     try:
-        result = await titan_state.memory.inject_memory(text, source=source, weight=weight)
+        result = await ask(titan_state.memory.inject_memory, text, source=source, weight=weight)
 
         # Emit event for WebSocket subscribers
         if hasattr(plugin, "event_bus"):
-            await plugin.event_bus.emit("memory_injection", {
+            await ask(plugin.event_bus.emit, "memory_injection", {
                 "source": "maker_api",
                 "text_preview": text[:100],
                 "node_id": result["node_id"],
@@ -240,7 +241,7 @@ async def trigger_resurrection(request: Request):
 
             # Emit event
             if hasattr(plugin, "event_bus"):
-                await plugin.event_bus.emit("resurrection", {
+                await ask(plugin.event_bus.emit, "resurrection", {
                     "status": "complete",
                     "output": result.stdout[-500:] if result.stdout else "",
                 })
@@ -306,7 +307,7 @@ async def verify_cluster(request: Request):
 
         # Emit event for WebSocket subscribers
         if hasattr(plugin, "event_bus"):
-            await plugin.event_bus.emit("cluster_verified", {
+            await ask(plugin.event_bus.emit, "cluster_verified", {
                 "cluster": cluster_name,
                 "priority_boost": priority_boost,
                 "memories_boosted": boosted_count,
@@ -355,17 +356,17 @@ async def get_audit(request: Request):
 
         # Memory health
         persistent = titan_state.memory.get_persistent_count()
-        mempool = await titan_state.memory.fetch_mempool()
-        metrics = await titan_state.memory.fetch_social_metrics()
+        mempool = await ask(titan_state.memory.fetch_mempool)
+        metrics = await ask(titan_state.memory.fetch_social_metrics)
 
         # Growth metrics
-        learning = await titan_state.metabolism.get_learning_velocity()
-        social = await titan_state.metabolism.get_social_density()
-        health = await titan_state.metabolism.get_metabolic_health()
-        alignment = await titan_state.metabolism.get_directive_alignment()
+        learning = await ask(titan_state.metabolism.get_learning_velocity)
+        social = await ask(titan_state.metabolism.get_social_density)
+        health = await ask(titan_state.metabolism.get_metabolic_health)
+        alignment = await ask(titan_state.metabolism.get_directive_alignment)
 
         # Soul state
-        directives = await titan_state.soul.get_active_directives()
+        directives = await ask(titan_state.soul.get_active_directives)
 
         return _ok({
             "soul": {

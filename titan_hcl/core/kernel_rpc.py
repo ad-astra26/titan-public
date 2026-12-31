@@ -443,6 +443,12 @@ class KernelRPCClient:
         self._drop()
 
 
+async def ask(method: Any, *args, **kwargs) -> Any:
+    """Call a method of the main program from an endpoint: `await ask(plugin.memory.inject_memory, text)`."""
+    answer = await asyncio.to_thread(method, *args, **kwargs)
+    return await answer if inspect.isawaitable(answer) else answer
+
+
 def on_second_line(plugin: "_RPCRemoteRef") -> "_RPCRemoteRef":
     """The same place in the main program, reached over the line for long calls."""
     return _RPCRemoteRef(plugin._client.second_line(), plugin._path)

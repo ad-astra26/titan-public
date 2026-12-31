@@ -4,6 +4,8 @@ import time
 
 from fastapi import APIRouter, Request, HTTPException
 
+from titan_hcl.core.kernel_rpc import ask
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhook", tags=["Webhooks"])
@@ -103,7 +105,7 @@ async def _handle_maker_directive(plugin, tx, memo_data, signature, fee_payer) -
         return False
 
     logger.info("[Webhook] Valid on-chain directive from TX %s: %s", signature[:16], directive_text[:50])
-    result = await titan_state.commands.evolve_soul(directive_text, memo_signature)
+    result = await ask(titan_state.commands.evolve_soul, directive_text, memo_signature)
 
     try:
         bus_inst = getattr(plugin, "bus", None)
@@ -129,7 +131,7 @@ async def _handle_maker_directive(plugin, tx, memo_data, signature, fee_payer) -
             "[Webhook] SOVEREIGNTY_CONFIRM_MAKER emit failed: %s", _sce)
 
     if hasattr(plugin, "event_bus"):
-        await plugin.event_bus.emit("directive_update", {
+        await ask(plugin.event_bus.emit, "directive_update", {
             "source": "on_chain",
             "tx_signature": signature,
             "memo_data": directive_text[:200],
@@ -152,7 +154,7 @@ async def _handle_inspiration(plugin, tx, memo_data, signature, fee_payer) -> bo
     social_graph = getattr(plugin, "social_graph", None)
     matched_user = None
     if social_graph:
-        matched_user = await social_graph.record_inspiration_async(
+        matched_user = await ask(social_graph.record_inspiration_async,
             tx_signature=signature,
             sender_address=fee_payer,
             message=message,
@@ -167,7 +169,7 @@ async def _handle_inspiration(plugin, tx, memo_data, signature, fee_payer) -> bo
     # Inject as weighted memory
     if hasattr(plugin, "memory") and titan_state.memory:
         source = matched_user.display_name if matched_user else fee_payer[:16]
-        await titan_state.memory.inject_memory(
+        await ask(titan_state.memory.inject_memory,
             text=f"[INSPIRATION from {source}] {message}",
             source="inspiration",
             weight=memory_weight,
@@ -175,7 +177,7 @@ async def _handle_inspiration(plugin, tx, memo_data, signature, fee_payer) -> bo
 
     # Emit event for WebSocket + mood engine
     if hasattr(plugin, "event_bus"):
-        await plugin.event_bus.emit("inspiration_received", {
+        await ask(plugin.event_bus.emit, "inspiration_received", {
             "tx_signature": signature,
             "sender": fee_payer,
             "user": matched_user.display_name if matched_user else None,
@@ -206,7 +208,7 @@ async def _handle_donation(plugin, tx, signature, fee_payer, memo_data) -> bool:
     matched_user = None
 
     if social_graph:
-        matched_user = await social_graph.record_donation_async(
+        matched_user = await ask(social_graph.record_donation_async,
             tx_signature=signature,
             sender_address=fee_payer,
             amount_sol=amount_sol,
@@ -218,7 +220,7 @@ async def _handle_donation(plugin, tx, signature, fee_payer, memo_data) -> bool:
 
     # Emit event
     if hasattr(plugin, "event_bus"):
-        await plugin.event_bus.emit("donation_received", {
+        await ask(plugin.event_bus.emit, "donation_received", {
             "tx_signature": signature,
             "sender": fee_payer,
             "user": matched_user.display_name if matched_user else None,
