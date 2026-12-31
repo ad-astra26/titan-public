@@ -43,4 +43,4 @@ def observe(msg: dict) -> Optional[dict]:
     if kind is None:
         return None
     seen = (_perceive_image_30d if kind == "picture" else _perceive_audio_15d)(path) or {}
-    return {**answer, "at": it["ts"], "kind": kind, "measured": next((v for k, v in seen.items() if k.startswith("flat")), None)}
+    return {**answer, "at": it["ts"], "kind": kind, "measured": seen.get("whole", seen.get("flat_15d"))}

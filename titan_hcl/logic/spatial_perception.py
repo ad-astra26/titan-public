@@ -53,6 +53,8 @@ class SpatialPerception:
         sem_r = _r(semantic)
         jour_r = _r(journey)
         res_r = _r(resonance)
+        flat = phys_r + patt_r + spat_r + sem_r + jour_r + res_r
+        colours, lines = _r(self._extract_colours(rgb_array / 255.0)), _r(self._extract_lines(gray / 255.0))
 
         return {
             "physical": phys_r,
@@ -61,8 +63,43 @@ class SpatialPerception:
             "semantic": sem_r,
             "journey": jour_r,
             "resonance": res_r,
-            "flat_30d": phys_r + patt_r + spat_r + sem_r + jour_r + res_r,
+            "flat_30d": flat,
+            "colours": colours,
+            "lines": lines,
+            "whole": flat + colours + lines,
         }
+
+    # ── Colours (6D) and lines (5D) ──────────────────────────────────
+
+    @staticmethod
+    def _extract_colours(rgb: np.ndarray) -> list[float]:
+        """Two pairs of opposites, as an eye has them. 0.5 = neither; the brightest quarter is usually what is drawn, not
+        the ground.
+        """
+        r, g, b = np.moveaxis(rgb, 2, 0)
+        light = rgb.mean(2)
+        edge = np.quantile(light, 0.75)
+        top = light > edge if light.max() > edge else light >= edge     # with few lines the edge IS the ground: only what is brighter counts
+        return [v for a in (r - g, (r + g) / 2 - b) for v in ((a.mean() + 1) / 2, (a[top].mean() + 1) / 2, a.std())]
+
+    @staticmethod
+    def _extract_lines(gray: np.ndarray) -> list[float]:
+        """The way they run, from the steps of brightness across them; and how much changes from one place to the next,
+        at 1, 2 and 4 pixels.
+        """
+        way, fine = [0.5, 0.5], []
+        if min(gray.shape) >= 2:
+            down, across = np.gradient(gray)
+            total = (down ** 2 + across ** 2).sum()
+            if total > 1e-9:
+                way = [((across ** 2 - down ** 2).sum() / total + 1) / 2, (2 * (across * down).sum() / total + 1) / 2]
+        for _ in (1, 2, 4):
+            down, across = np.diff(gray, axis=0), np.diff(gray, axis=1)
+            fine.append((np.abs(down).mean() if down.size else 0.0) + (np.abs(across).mean() if across.size else 0.0))
+            h, w = (n // 2 * 2 for n in gray.shape)
+            if h and w:
+                gray = (gray[:h:2, :w:2] + gray[1:h:2, :w:2] + gray[:h:2, 1:w:2] + gray[1:h:2, 1:w:2]) / 4
+        return [*way, *fine]
 
     # ── Physical (5D): What the image LOOKS like ─────────────────────
 

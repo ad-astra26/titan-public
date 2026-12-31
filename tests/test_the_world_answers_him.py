@@ -81,7 +81,7 @@ def test_a_picture_brought_by_a_visitor_stands_beside_the_wish_it_answers(door, 
     line, = _keep(titan_data_dir, [came, *_observed(refs, brought)], lambda a: a and a[0]["wish"])
     assert (line["who"], line["kind"], line["drive"], line["wish"]) == ("@sable_paints", "picture", "LONGING", longed)
     seen = np.frombuffer(line["measured"], "<f4")
-    assert len(seen) == 30 and seen.std() > 0.05
+    assert len(seen) == 41 and seen.std() > 0.05
     kept = titan_data_dir / line["file"]
     assert kept.read_bytes() == base64.b64decode(_picture()), "the work itself is kept"
     assert not list(titan_data_dir.rglob("media_queue/*")), "it must not come to him by the way of his own works"
@@ -157,7 +157,7 @@ def test_the_running_worker_looks_at_what_was_brought(door, home, monkeypatch): 
     finally:
         ears.put({"type": bus.MODULE_SHUTDOWN, "src": "test", "dst": spec.name, "payload": {}})
         worker.join(20)
-    assert not worker.is_alive() and seen["who"] == "@sable_paints" and len(seen["measured"]) == 30
+    assert not worker.is_alive() and seen["who"] == "@sable_paints" and len(seen["measured"]) == 41
 
 
 def test_the_outer_interface_is_told_what_came():
