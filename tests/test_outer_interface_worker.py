@@ -17,7 +17,6 @@ def mock_outer_interface():
     """Minimal mock with the methods + attributes the handlers touch."""
     oi = MagicMock()
     # Sub-engines used by handlers + publisher.
-    oi.decoder = MagicMock()
     oi.advisor = MagicMock()
     oi.narrator = MagicMock()
     oi.advisor._base_refractory = {"SPEAK": 60.0, "SOCIAL": 30.0, "ART": 90.0}
@@ -156,13 +155,13 @@ def test_dispatcher_expression_fired_filters_composite(state_refs, send_queue):
                      "outer_interface_worker")
     state_refs["outer_interface"].on_external_interaction.assert_not_called()
 
-    # Matching composite: its outcome is observed. His own expression is NOT an interaction from outside (it paused him by himself, 2026-05 to 12).
+    # Matching composite: a wish is not yet an answer, nothing is observed (test_the_world_answers_him.py). His own expression is NOT an interaction from outside (it paused him by himself, 2026-05 to 12).
     msg_speak = {"type": bus.EXPRESSION_FIRED, "payload": {
         "composite": "SPEAK", "helper": "speak", "outcome": "ok"}}
     oiw._dispatch_msg(msg_speak, msg_speak["type"], state_refs, send_queue,
                      "outer_interface_worker")
     state_refs["outer_interface"].on_external_interaction.assert_not_called()
-    state_refs["outer_interface"].process_action_result.assert_called_once()
+    assert not [m for m in send_queue.items if m["type"] == bus.ANSWER_OBSERVED]
 
 
 def test_dispatcher_conversation_stimulus_pre_warms_narrator(state_refs, send_queue):

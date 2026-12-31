@@ -10,7 +10,7 @@ from titan_hcl.params import get_params
 logger = logging.getLogger(__name__)
 
 # ── Narrator Templates ──────────────────────────────────────────
-# Each template uses {feature_name} placeholders filled from ActionDecoder features.
+# Each template uses {feature_name} placeholders filled from the features given to narrate().
 
 TEMPLATES = {
     "art_generate": [

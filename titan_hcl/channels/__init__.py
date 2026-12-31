@@ -1,5 +1,6 @@
 """channels/__init__.py — Channel adapter registry and shared utilities."""
 import asyncio
+import base64
 import logging
 import re
 from typing import Optional
@@ -40,6 +41,22 @@ def _load_internal_key() -> str:
 # ---------------------------------------------------------------------------
 # Core bridge (with retry for transient errors)
 # ---------------------------------------------------------------------------
+async def bring_to_titan(who: str, work: bytes, ending: str, base_url: str = _DEFAULT_TITAN_URL) -> bool:
+    """A picture or a sound somebody brings him, through the one door for all of them. False: he was not told, and
+    why stands in the log.
+    """
+    asked = {"who": who, "ending": ending, "file": base64.b64encode(work).decode()}
+    try:
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            said = (await client.post(f"{base_url}/maker/world-answered", json=asked, headers={"X-Titan-Internal-Key": _load_internal_key()})).json()
+    except (httpx.HTTPError, ValueError) as e:
+        said = {"detail": repr(e)}
+    if said.get("status") != "ok":
+        logger.warning("[Channel] what %s brought did not reach him: %s", who, said.get("detail"))
+        return False
+    return True
+
+
 async def forward_to_titan(
     message: str,
     session_id: str,

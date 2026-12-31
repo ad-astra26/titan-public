@@ -1,14 +1,20 @@
 """api/maker.py Authenticated Maker Console — secured by Ed25519 signature verification."""
+import asyncio
+import base64
 import logging
+import time
 
 from fastapi import APIRouter, Request, Depends
 
 from .auth import verify_maker_auth
 from titan_hcl import bus
 from titan_hcl.core.kernel_rpc import ask
+from titan_hcl.logic.what_came import keep, kind_of
 from titan_hcl.params import load_titan_params
 
 logger = logging.getLogger(__name__)
+
+MOST_CODED = 28_000_000        # 20 MB as base64
 
 router = APIRouter(prefix="/maker", tags=["Maker Console"], dependencies=[Depends(verify_maker_auth)])
 
@@ -80,6 +86,30 @@ async def trigger_divine_inspiration(request: Request):
 
     except Exception as e:
         return {"status": "error", "detail": str(e)}
+
+
+# ---------------------------------------------------------------------------
+# POST /maker/world-answered — somebody brings him a picture or a sound
+# ---------------------------------------------------------------------------
+@router.post("/world-answered")
+async def world_answered(request: Request):
+    """A work of somebody else for his eye or ear."""
+    body = await request.json()
+    who, ending, coded = str(body.get("who") or "").strip()[:80], f".{str(body.get('ending') or '').lower()}", str(body.get("file") or "")
+    if not who or kind_of(ending) is None:
+        return {"status": "error", "detail": "who and the ending of a picture or a sound are required."}
+    try:
+        work = base64.b64decode(coded, validate=True) if len(coded) <= MOST_CODED else b""
+    except ValueError:
+        work = b""
+    if not work:
+        return {"status": "error", "detail": "file must be base64, not empty, and 20 MB at most."}
+    at = time.time()
+    file = await asyncio.to_thread(keep, work, ending, who, at)
+    answers = {k: body[k] for k in ("drive", "wish", "to_work") if body.get(k)}
+    if not request.app.state.titan_state.commands.publish(bus.WORLD_ANSWERED, "outer_interface_worker", {"who": who, "file": file, "ts": at, **answers}):
+        return {"status": "error", "detail": "It is kept, but he could not be told."}
+    return _ok({"file": file})
 
 
 # ---------------------------------------------------------------------------

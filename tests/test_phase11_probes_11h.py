@@ -226,7 +226,6 @@ def _build_catalog_with_all_flags_on() -> Orchestrator:
         "info_banner": {},
         "outer_interface": {},
         "self_exploration": {},
-        "action_decoder": {},
         "action_narrator": {},
         "kin": {},
     }

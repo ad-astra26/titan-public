@@ -473,7 +473,6 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
             "info_banner": get_params("info_banner"),
             "outer_interface":   get_params("outer_interface"),
             "self_exploration":  get_params("self_exploration"),
-            "action_decoder":    get_params("action_decoder"),
             "action_narrator":   get_params("action_narrator"),
             "kin":               get_params("kin"),
         }
@@ -491,6 +490,7 @@ def build_catalog(bus, guardian, *, titan_id: str, kernel=None) -> None:
                 _bus_constants.REASONING_STATS_UPDATED, _bus_constants.NEUROMOD_STATS_UPDATED,
                 _bus_constants.CHI_UPDATED, _bus_constants.KERNEL_EPOCH_TICK,
                 _bus_constants.EXPRESSION_FIRED, _bus_constants.CONVERSATION_STIMULUS,
+                _bus_constants.ACTION_RESULT, _bus_constants.WORLD_ANSWERED,
                 _bus_constants.SPEAK_REQUEST_PENDING, _bus_constants.GREAT_KIN_PULSE,
             ],
             b2_1_swap_critical=False,

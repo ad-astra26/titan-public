@@ -12,6 +12,7 @@ from typing import Any, Optional
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
+from titan_hcl.logic.what_came import observe
 
 logger = logging.getLogger("outer_interface_worker")
 
@@ -43,6 +44,8 @@ _OUTER_INTERFACE_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     bus.CHI_UPDATED,               # cognitive_worker (per epoch) → chi for tick_self_exploration
     bus.KERNEL_EPOCH_TICK,         # 1 Hz tick — gates tick_self_exploration()
     bus.EXPRESSION_FIRED,          # cognitive_worker (composite ∈ SPEAK/SOCIAL/ART/MUSIC/KIN)
+    bus.ACTION_RESULT,             # an act of his ended: the work it made is seen or heard
+    bus.WORLD_ANSWERED,            # API → somebody brought him a work
     bus.CONVERSATION_STIMULUS,     # chat / outer dispatch → narrator perturbation pre-compute
     bus.SPEAK_REQUEST_PENDING,     # cognitive_worker → compute WORD_PERTURBATION_HINT
     # Kin resonance signal — substantive kin-related bus event today
@@ -164,9 +167,8 @@ def _init_outer_interface(config: dict, titan_id: str):
 
     logger.info(
         "[OuterInterfaceWorker] OuterInterface booted — word_recipe_dir=%s "
-        "decoder=%s narrator=%s advisor=%s (self-exploration enabled)",
+        "narrator=%s advisor=%s (self-exploration enabled)",
         word_recipe_dir,
-        outer_interface.decoder is not None,
         outer_interface.narrator is not None,
         outer_interface.advisor is not None,
     )
@@ -470,6 +472,10 @@ def _dispatch_msg(msg: dict, msg_type: str, state_refs: dict,
         _handle_expression_fired(payload, state_refs, outer_interface, send_queue, name)
         return
 
+    if msg_type in (bus.ACTION_RESULT, bus.WORLD_ANSWERED):
+        _handle_what_came(msg, outer_interface, send_queue, name)
+        return
+
     if msg_type == bus.CONVERSATION_STIMULUS:
         _handle_conversation_stimulus(payload, state_refs, outer_interface)
         return
@@ -593,18 +599,17 @@ def _handle_expression_fired(payload: dict, state_refs: dict,
             })
             logger.info("[OuterInterfaceWorker] his drive %s asks for %s (urge %.3f)", composite, act["action_helper"], float(act["urge"]))
 
-    # process_action_result: feed the fire payload back so narrator can
-    # learn the action↔word coupling.
-    try:
-        result = {
-            "composite": composite,
-            "action_helper": payload.get("helper", ""),
-            "outcome": payload.get("outcome", "unknown"),
-            "ts": payload.get("ts", time.time()),
-        }
-        outer_interface.process_action_result(composite, result)
-    except Exception as e:
-        logger.debug("[OuterInterfaceWorker] process_action_result failed: %s", e)
+
+def _handle_what_came(msg: dict, outer_interface, send_queue, name: str) -> None:
+    """An act of his ended, or somebody brought him something: his eye or ear looks at it, and the record keeps what
+    it saw.
+    """
+    seen = observe(msg)
+    if seen is None:
+        return
+    outer_interface.count_what_came()
+    _send_msg(send_queue, bus.ANSWER_OBSERVED, name, "emot_cgn", seen)
+    logger.info("[OuterInterfaceWorker] a %s by %s, %s", seen["kind"], seen["who"], "measured" if seen["measured"] else "could not be read")
 
 
 def _handle_conversation_stimulus(payload: dict, state_refs: dict,

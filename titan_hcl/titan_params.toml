@@ -1282,25 +1282,10 @@ dna_base_self_express = 20.0
 dna_base_infra_inspect = 45.0
 dna_base_coding_sandbox = 90.0
 
-# Inner enrichment strength for higher cognitive actions.
-# 0.5 = 50% of outer strength (bone conduction analogy: self-hearing quieter than external)
-inner_enrichment_strength = 0.5
-
 # External interaction cooldown multiplier.
 # Cooldown = SCHUMANN_BODY × this × GABA. The 9 = 3³ = Body→Mind→Spirit cycle.
 # At GABA=1.0: 3.45 × 9 × 1.0 = 31s. At GABA=0.1: 3.1s.
 external_cooldown_multiplier = 9
-
-[action_decoder]
-# Maximum delta per dimension per observation (prevents large single-step jumps)
-max_delta = 0.08
-
-# Scaling denominators for result-dependent features
-audio_duration_scale = 30.0      # seconds of audio → rhythm contribution
-web_result_count_scale = 10.0    # number of results → info flow signal
-memo_balance_scale = 5.0         # SOL balance → interoception signal
-code_depth_scale = 1000.0        # chars of code → knowledge depth signal
-speak_richness_threshold = 5     # word count for "rich expression" boost
 
 [expression_composites]
 # Hormone consumption rate on fire (0-1). Higher = longer natural refractory.

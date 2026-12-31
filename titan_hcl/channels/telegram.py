@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from titan_hcl.channels import (
+    bring_to_titan,
     fetch_banner,
     forward_to_titan,
     format_response,
@@ -185,9 +186,12 @@ class TitanTelegramBot:
             file = await context.bot.get_file(photo.file_id)
             filename = f"tg_{user_id}_{int(asyncio.get_event_loop().time())}_{photo.file_unique_id}.jpg"
             dest = queue_dir / filename
-            await file.download_to_drive(str(dest))
+            work = bytes(await file.download_as_bytearray())
+            dest.write_bytes(work)
             logger.info("[Telegram] Photo saved to media queue: %s (%dx%d)",
                        filename, photo.width, photo.height)
+
+            await bring_to_titan(uid, work, "jpg", base_url=self.titan_url)
 
             # Acknowledge receipt
             await update.message.reply_text(

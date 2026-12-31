@@ -3,7 +3,6 @@ import logging
 import time
 from typing import Optional
 
-from .action_decoder import ActionDecoder
 from .action_narrator import ActionNarrator
 from .self_exploration_advisor import SelfExplorationAdvisor, SCHUMANN_MIND
 
@@ -11,7 +10,6 @@ logger = logging.getLogger(__name__)
 
 SCHUMANN_BODY = SCHUMANN_MIND * 3  # 3.45s
 DEFAULT_COOLDOWN_MULTIPLIER = 9
-DEFAULT_INNER_STRENGTH = 0.5
 
 
 class OuterInterface:
@@ -20,19 +18,15 @@ class OuterInterface:
     def __init__(self, word_recipe_dir: str = "data",
                  inner_memory=None, dna_params: dict = None,
                  params_config: dict = None):
-        # Load params from [self_exploration], [action_decoder], [action_narrator]
+        # Load params from [self_exploration], [action_narrator]
         se_cfg = params_config.get("self_exploration", {}) if params_config else {}
-        ad_cfg = params_config.get("action_decoder", {}) if params_config else {}
         an_cfg = params_config.get("action_narrator", {}) if params_config else {}
 
-        self.decoder = ActionDecoder(config=params_config)
         self.narrator = ActionNarrator(word_recipe_dir=word_recipe_dir, config=params_config)
         self.advisor = SelfExplorationAdvisor(dna_params=dna_params, params_config=se_cfg)
 
         self._cooldown_multiplier = float(se_cfg.get(
             "external_cooldown_multiplier", DEFAULT_COOLDOWN_MULTIPLIER))
-        self._inner_strength = float(se_cfg.get(
-            "inner_enrichment_strength", DEFAULT_INNER_STRENGTH))
         self._word_perturbation_strength = float(an_cfg.get(
             "word_perturbation_strength", 0.3))
 
@@ -43,9 +37,6 @@ class OuterInterface:
 
         self._stats = {
             "total_actions_processed": 0,
-            "total_narrations": 0,
-            "total_words_reinforced": 0,
-            "total_words_unknown": 0,
             "total_explore_ticks": 0,
             "total_actions_queued": 0,
             "mode_switches": 0,
@@ -83,93 +74,9 @@ class OuterInterface:
     def mode(self) -> str:
         return self._mode
 
-    # ── OBSERVATION Pipeline ──────────────────────────────────────
-
-    def process_action_result(self, action_type: str, result: dict) -> dict:
-        """Full ACTION→REACTION→OBSERVATION pipeline."""
-        # 1. FAST PATH: decode result → sensory dims
-        observation = self.decoder.decode(action_type, result)
-
-        # 2. NARRATOR PATH: describe result in words
-        narration = self.narrator.narrate(
-            action_type, result, observation.get("features", {}))
-        observation["narration"] = narration
-
-        # 3. VOCABULARY: extract known/unknown words
-        vocab_analysis = self.narrator.extract_vocabulary_words(
-            narration, self._inner_memory)
-        observation["known_words"] = vocab_analysis["known_words"]
-        observation["unknown_words"] = vocab_analysis["unknown_words"]
-
-        # 4. HIGHER COGNITIVE: enrich both trinities
-        if ActionDecoder.is_higher_cognitive(action_type):
-            observation["inner_deltas"] = self._compute_inner_enrichment(
-                action_type, observation)
-
-        # 5. WORD PERTURBATIONS: collect for injection
-        word_perturbations = []
-        for kw in vocab_analysis["known_words"]:
-            perturb = self.narrator.get_word_perturbation(kw["word"])
-            if perturb:
-                word_perturbations.append({
-                    "word": kw["word"],
-                    "perturbation": perturb,
-                    "confidence": kw["confidence"],
-                })
-        observation["word_perturbations"] = word_perturbations
-
-        # Stats
+    def count_what_came(self) -> None:
+        """A work was seen or heard: one he made, or one that somebody brought him."""
         self._stats["total_actions_processed"] += 1
-        self._stats["total_narrations"] += 1
-        self._stats["total_words_reinforced"] += len(vocab_analysis["known_words"])
-        self._stats["total_words_unknown"] += len(vocab_analysis["unknown_words"])
-
-        logger.debug(
-            "[OuterInterface] Processed %s: %d body_deltas, %d mind_deltas, "
-            "narration='%s', %d known words, %d unknown",
-            action_type,
-            len(observation.get("outer_body_deltas", {})),
-            len(observation.get("outer_mind_deltas", {})),
-            narration[:60],
-            len(vocab_analysis["known_words"]),
-            len(vocab_analysis["unknown_words"]),
-        )
-
-        return observation
-
-    def _compute_inner_enrichment(self, action_type: str,
-                                   observation: dict) -> dict:
-        """Compute inner Trinity deltas for higher cognitive actions."""
-        features = observation.get("features", {})
-        inner_mind_deltas = {}
-        inner_body_deltas = {}
-
-        INNER_STRENGTH = self._inner_strength
-
-        if action_type == "self_express":
-            # SPEAK: hearing own words → inner feeling + thinking
-            inner_mind_deltas[5] = 0.03 * INNER_STRENGTH   # inner_hearing
-            inner_mind_deltas[6] = 0.02 * INNER_STRENGTH   # inner_touch (self-contact)
-
-        elif action_type == "social_post":
-            # Social: empathy activation + social cognition
-            inner_mind_deltas[1] = 0.03 * INNER_STRENGTH   # social_cognition
-            inner_mind_deltas[5] = 0.02 * INNER_STRENGTH   # inner_hearing (social echo)
-
-        elif action_type == "web_search":
-            # Research: knowledge → inner thinking
-            inner_mind_deltas[0] = 0.04 * INNER_STRENGTH   # memory_depth
-            inner_mind_deltas[4] = 0.02 * INNER_STRENGTH   # conceptual_thinking
-
-        elif action_type in ("code_knowledge", "coding_sandbox"):
-            # Self-reflection: meta-cognition
-            inner_mind_deltas[0] = 0.03 * INNER_STRENGTH   # memory_depth
-            inner_mind_deltas[2] = 0.03 * INNER_STRENGTH   # perceptual_thinking
-
-        return {
-            "inner_body_deltas": inner_body_deltas,
-            "inner_mind_deltas": inner_mind_deltas,
-        }
 
     # ── Self-Exploration Tick ─────────────────────────────────────
 
@@ -227,7 +134,6 @@ class OuterInterface:
             "mode": self._mode,
             "external_active": self._external_active,
             **self._stats,
-            "decoder": self.decoder.get_stats(),
             "narrator": self.narrator.get_stats(),
             "advisor": self.advisor.get_stats(),
         }
@@ -247,9 +153,6 @@ class OuterInterface:
                 "_action_outcomes": {k: list(v) for k, v in self.advisor._action_outcomes.items()},
                 "_total_explorations": self.advisor._total_explorations,
                 "_total_blocked": self.advisor._total_blocked,
-            },
-            "decoder": {
-                "_total_decodes": self.decoder._total_decodes,
             },
             "narrator": {
                 "_stats": dict(self.narrator._stats),
@@ -271,20 +174,15 @@ class OuterInterface:
             self.advisor._total_explorations = adv.get("_total_explorations", self.advisor._total_explorations)
             self.advisor._total_blocked = adv.get("_total_blocked", self.advisor._total_blocked)
 
-        # Sub-component: decoder
-        dec = state.get("decoder", {})
-        if dec:
-            self.decoder._total_decodes = dec.get("_total_decodes", self.decoder._total_decodes)
-
         # Sub-component: narrator
         nar = state.get("narrator", {})
         if nar:
             self.narrator._stats = nar.get("_stats", self.narrator._stats)
 
         logger.info("[OuterInterface] State restored: mode=%s, %d actions processed, "
-                    "advisor=%d explorations, decoder=%d decodes",
+                    "advisor=%d explorations",
                     self._mode, self._stats.get("total_actions_processed", 0),
-                    self.advisor._total_explorations, self.decoder._total_decodes)
+                    self.advisor._total_explorations)
 
     # ── Durable persistence (data/outer_interface_state.json) ──
     _STATE_PATH = "data/outer_interface_state.json"

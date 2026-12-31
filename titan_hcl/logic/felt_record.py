@@ -137,6 +137,8 @@ class FeltRecord:
             c.execute("""CREATE TABLE IF NOT EXISTS wishes(at REAL, asked_by TEXT, because TEXT, strength REAL, became TEXT, act TEXT, ended REAL,
                 PRIMARY KEY (at, asked_by))""")
             c.execute("CREATE TABLE IF NOT EXISTS heard(at REAL, who TEXT, known INTEGER, words INTEGER, felt BLOB, PRIMARY KEY (at, who))")
+            c.execute("""CREATE TABLE IF NOT EXISTS answers(at REAL, who TEXT, kind TEXT, drive TEXT, wish REAL, to_work TEXT, file TEXT, measured BLOB,
+                PRIMARY KEY (at, who))""")
             c.execute("CREATE TABLE IF NOT EXISTS names(block TEXT, place INTEGER, name TEXT, PRIMARY KEY (block, place))")
             c.executemany("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", [(block, i, n) for block, names in FIXED.items() for i, n in enumerate(names)])
             self._names = dict(c.execute("SELECT name, place FROM names WHERE block = 'senses'"))
@@ -158,14 +160,20 @@ class FeltRecord:
             self._thread.join(timeout=5.0)
 
     def hear(self, msg: dict) -> None:
-        """A drive of his fired, or an act of his is over. Called by the worker's own loop, so it only remembers."""
+        """A drive of his fired, an act of his is over, or a work was seen or heard. Called by the worker's own loop, so
+        it only remembers.
+        """
         self._heard_of.append(msg)
 
-    def _write_down_wishes(self) -> None:
-        lines = []
+    def _write_down_what_was_told(self) -> None:
+        lines, answers = [], []
         while self._heard_of:
             msg = self._heard_of.popleft()
             it = msg.get("payload") or {}
+            if msg.get("type") == bus.ANSWER_OBSERVED:
+                seen = it["measured"]
+                answers.append((*(it.get(k) for k in ("at", "who", "kind", "drive", "wish", "to_work", "file")), None if seen is None else np.asarray(seen, "<f4").tobytes()))
+                continue
             if msg.get("type") == bus.EXPRESSION_FIRED:
                 lines.append((it["ts"], it["composite"], None, it.get("urge"), None, None, None))
                 continue
@@ -175,6 +183,9 @@ class FeltRecord:
                 lines.append((it["wish"], it["drive"], json.dumps(it["because"]) if it.get("because") else None, it.get("urge"), *end))
             elif imbalance:
                 lines.append((imbalance["at"], f"{imbalance['layer']} out of balance", json.dumps(imbalance["dims"]), imbalance["urgency"], *end))
+        if answers:
+            with closing(self._open()) as c, c:
+                c.executemany("INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?, ?, ?, ?, ?)", answers)
         if lines:
             with closing(self._open()) as c, c:      # an act can be told of before its wish: whichever comes second completes the line
                 c.executemany("""INSERT INTO wishes VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (at, asked_by) DO UPDATE SET
@@ -186,7 +197,7 @@ class FeltRecord:
     def _run(self) -> None:
         while not self._stop.wait(LOOK_S):
             try:
-                self._write_down_wishes()
+                self._write_down_what_was_told()
                 self.look(time.time())
             except Exception as e:  # noqa: BLE001 — the record must never hold up his feelings
                 swallow_warn("[FeltRecord] look or line failed", e, key="logic.felt_record.look", throttle=60)
@@ -260,6 +271,10 @@ class FeltRecord:
         return row[0] if row else None
 
     def _add_what_he_did(self, now: float) -> None:
+        with closing(self._open()) as c, c:
+            # Who brought a work knows the drive it answers, not when the wish began: it is the last one that was fulfilled before.
+            c.execute("""UPDATE answers SET wish = (SELECT MAX(at) FROM wishes WHERE asked_by = drive AND ended <= answers.at)
+                WHERE wish IS NULL AND drive IS NOT NULL AND at BETWEEN ? AND ?""", (now - 3600, now - LATE_S))
         with closing(self._open()) as c:
             open_minutes = [r[0] for r in c.execute("SELECT minute FROM record WHERE doing IS NULL AND minute <= ? ORDER BY minute", (now - LATE_S - MINUTE_S,))]
             for minute in open_minutes:

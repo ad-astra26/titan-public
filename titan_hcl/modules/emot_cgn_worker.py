@@ -648,7 +648,7 @@ def emot_cgn_worker_main(recv_queue, send_queue, name: str,
             except Exception as _e:
                 logger.warning("[EmotCGNWorker] EMOT_CHAIN_EVIDENCE error: %s", _e)
 
-        elif msg_type in (bus.EXPRESSION_FIRED, bus.ACTION_RESULT):
+        elif msg_type in (bus.EXPRESSION_FIRED, bus.ACTION_RESULT, bus.ANSWER_OBSERVED):
             if felt_record is not None:
                 felt_record.hear(msg)
 

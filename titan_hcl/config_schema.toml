@@ -503,12 +503,6 @@
 "voice.x_grounding_threshold" = {type="float", constraint="0..1", reload="hot", owner=["social_worker", "meta_teacher"], sensitive=false}
 
 [params]
-"action_decoder.audio_duration_scale" = {type="float", constraint=">0", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"action_decoder.code_depth_scale" = {type="float", constraint=">0", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"action_decoder.max_delta" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"action_decoder.memo_balance_scale" = {type="float", constraint=">0", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"action_decoder.speak_richness_threshold" = {type="int", constraint=">=0", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"action_decoder.web_result_count_scale" = {type="float", constraint=">0", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "action_narrator.min_content_word_length" = {type="int", constraint=">=0", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "action_narrator.word_confidence_default" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "action_narrator.word_perturbation_strength" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
@@ -1465,7 +1459,6 @@
 "self_exploration.dna_base_web_search" = {type="float", constraint=">0", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "self_exploration.enabled" = {type="bool", constraint="", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "self_exploration.external_cooldown_multiplier" = {type="int", constraint=">=0", reload="hot", owner=["cognitive_worker"], sensitive=false}
-"self_exploration.inner_enrichment_strength" = {type="float", constraint="0..1", reload="hot", owner=["cognitive_worker"], sensitive=false}
 "self_reasoning.coherence_gap_threshold" = {type="float", constraint="0..1", reload="hot", owner=["self_reflection_worker"], sensitive=false}
 "self_reasoning.commit_rate_low_min_chains" = {type="int", constraint=">=0", reload="hot", owner=["self_reflection_worker"], sensitive=false}
 "self_reasoning.commit_rate_low_threshold" = {type="float", constraint="0..1", reload="hot", owner=["self_reflection_worker"], sensitive=false}
