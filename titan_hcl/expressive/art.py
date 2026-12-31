@@ -1,6 +1,7 @@
 """expressive/art.py Uses Pillow to generate procedural art seeded by epoch hashes. V2.0: Resolution scaling, NFT
 composite rendering, RGBA support.
 """
+import colorsys
 import math
 import hashlib
 import logging
@@ -8,9 +9,13 @@ import os
 import random
 import time
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 logger = logging.getLogger(__name__)
+
+LEVERS = ("ground", "line", "second", "colour", "light", "crowd", "stride", "grain", "bend", "order", "mirror", "turn")
+SWIRLS = 4
 
 
 class ProceduralArtGen:
@@ -22,6 +27,41 @@ class ProceduralArtGen:
         self.output_dir = output_dir
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
+
+    def paint_what_he_feels(self, levers, details: bytes, resolution: int = 512, return_image: bool = False):
+        """A field of lines that is wholly of his state (richer pictures). -> path, or the picture itself"""
+        p = dict(zip(LEVERS, (float(v) for v in levers), strict=True))
+        mark = hashlib.sha256(details + np.asarray(levers, "<f8").tobytes()).hexdigest()
+        chance = np.random.default_rng(int(mark, 16))
+        size, scale = 256, resolution * 2 / 256                 # thought in 256 steps, drawn twice as large as asked and made smaller: soft lines
+
+        def rgb(hue, strong, light):
+            return tuple(int(255 * v) for v in colorsys.hsv_to_rgb(0.8 * hue, strong, light))    # 0.8: the lowest and the highest are not both red
+        img = Image.new("RGB", (resolution * 2, resolution * 2), rgb(p["ground"], 0.7, 0.05 + 0.35 * p["light"]))
+        pen, many = ImageDraw.Draw(img), int(150 + 1100 * p["crowd"])
+        colours = [rgb(p[k], 0.25 + 0.75 * p["colour"], 0.9) for k in ("line", "second")]
+        at, phase = chance.uniform(0, size, (many, 2)), chance.uniform(0, 2 * np.pi, 2)
+        fine, first, mirrored = 0.008 + 0.07 * p["grain"], chance.random(many) < 0.65, chance.random(many) < p["mirror"]
+        eyes, turns = chance.uniform(0, size, (SWIRLS, 2)), chance.choice([-1.0, 1.0], SWIRLS)
+        track = [at]
+        for _ in range(36):
+            way = np.sin(at[:, 0] * fine + phase[0]) * np.cos(at[:, 1] * fine + phase[1]) * np.pi * 3 * p["bend"] + np.pi * p["turn"]
+            for (x, y), spin in zip(eyes, turns):
+                dx, dy = at[:, 0] - x, at[:, 1] - y
+                way = way + spin * 2.5 * p["bend"] * np.arctan2(dy, dx) * (4000.0 / (dx ** 2 + dy ** 2 + 4000.0))
+            way = way + chance.normal(size=many) * (1 - p["order"]) * 1.6
+            at = at + np.stack([np.cos(way), np.sin(way)], 1) * (0.6 + 4.5 * p["stride"])
+            track.append(at)
+        for line, one, twice in zip(np.stack(track, 1) * scale, first, mirrored):
+            for path in ([line, np.stack([size * scale - line[:, 0], line[:, 1]], 1)] if twice else [line]):
+                pen.line([tuple(v) for v in path], fill=colours[0 if one else 1], width=max(1, round(scale)), joint="curve")
+        img = img.resize((resolution, resolution), Image.LANCZOS)
+        if return_image:
+            return img
+        filepath = os.path.join(self.output_dir, f"felt_{mark[:16]}.jpg")
+        img.save(filepath, quality=92)
+        logger.info("Painted what he feels: %s (%s)", filepath, " ".join(f"{k}={v:.2f}" for k, v in p.items()))
+        return filepath
 
     def generate_flow_field(
         self, state_root: str, age_nodes: int, avg_intensity: int,

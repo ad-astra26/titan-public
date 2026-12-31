@@ -2,6 +2,8 @@
 import logging
 import os
 
+from titan_hcl.logic.his_ways import where_he_stands
+
 logger = logging.getLogger(__name__)
 
 
@@ -102,11 +104,9 @@ class ArtGenerateHelper:
                     avg_intensity=avg_intensity,
                 )
             else:
-                result_path = gen.generate_flow_field(
-                    state_root=state_root,
-                    age_nodes=age_nodes,
-                    avg_intensity=avg_intensity,
-                )
+                # Wholly of his state: the levers and the details from this very moment. The other styles follow.
+                stand, moment = await where_he_stands()
+                result_path = gen.paint_what_he_feels(stand, moment)
 
             # Copy to media queue for Mind[0] vision enrichment
             if result_path and os.path.exists(result_path):
@@ -122,8 +122,7 @@ class ArtGenerateHelper:
                     dest = os.path.join(media_queue, os.path.basename(result_path))
                     shutil.copy2(result_path, dest)
 
-            result_text = (f"Created {style} artwork: {result_path} "
-                          f"(nodes={age_nodes}, intensity={avg_intensity})")
+            result_text = f"Created {style} artwork: {result_path}"
             return {
                 "success": True,
                 "result": result_text,
