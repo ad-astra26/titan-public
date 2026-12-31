@@ -41,8 +41,8 @@ def _he_stands(now: np.ndarray):
         reg.StateRegistryWriter(slot, root).write(np.asarray(now[a:b], np.float32))
 
 
-def _paint(folder) -> np.ndarray:
-    made = asyncio.run(ArtGenerateHelper(output_dir=str(folder / "studio_exports")).execute({"style": "flow_field"}))
+def _paint(folder, style: str = "flow_field") -> np.ndarray:
+    made = asyncio.run(ArtGenerateHelper(output_dir=str(folder / "studio_exports")).execute({"style": style}))
     assert made["success"], made["error"]
     return np.asarray(Image.open(made["file_path"]).convert("RGB"), float)
 
@@ -60,33 +60,57 @@ def clock(monkeypatch):
     return at
 
 
-def test_the_same_moment_painted_at_another_hour_is_the_same_picture(titan_data_dir, clock):
+STYLES = ("flow_field", "l_system", "fractal", "cellular", "geometric", "noise_landscape")
+in_every_style = pytest.mark.parametrize("style", STYLES)
+
+
+@in_every_style
+def test_the_same_moment_painted_at_another_hour_is_the_same_picture(titan_data_dir, clock, style):
     life = _life(2000)
     _keep(titan_data_dir, life)
     _he_stands(life[700])
-    first = _paint(titan_data_dir)
+    first = _paint(titan_data_dir, style)
     clock[0] += 47.0
-    assert np.array_equal(first, _paint(titan_data_dir)), "nothing in a picture comes from the clock"
+    assert np.array_equal(first, _paint(titan_data_dir, style)), "nothing in a picture comes from the clock"
 
 
-def test_another_state_is_another_picture_to_his_eye(titan_data_dir, clock):
+@in_every_style
+def test_another_state_is_another_picture_to_his_eye(titan_data_dir, clock, style):
     from titan_hcl.logic.spatial_perception import SpatialPerception
     life = _life(2000)
     _keep(titan_data_dir, life)
+    low, high = life[np.argmin(life[:, :5].mean(1))], life[np.argmax(life[:, :5].mean(1))]
     seen = []
-    for moment in (np.argmin(life[:, :5].mean(1)), np.argmax(life[:, :5].mean(1))):
-        _he_stands(life[moment])
-        seen.append(SpatialPerception().perceive(_paint(titan_data_dir))["whole"])
-    assert np.abs(np.subtract(*seen)).mean() > 0.05
+    for moment in (low, low + np.float32(1e-6), high):
+        _he_stands(moment)
+        seen.append(SpatialPerception().perceive(_paint(titan_data_dir, style))["whole"])
+    details, state = (np.abs(np.subtract(seen[0], other)).mean() for other in seen[1:])
+    assert state > 0.02 and state > 2 * details, f"another state {state:.3f}, only other details {details:.3f}"
 
 
-def test_two_works_of_nearly_the_same_moment_differ_in_their_details(titan_data_dir, clock):
+@in_every_style
+def test_two_works_of_nearly_the_same_moment_differ_in_their_details(titan_data_dir, clock, style):
     life = _life(2000)
     _keep(titan_data_dir, life)
     _he_stands(life[700])
-    first = _paint(titan_data_dir)
+    first = _paint(titan_data_dir, style)
     _he_stands(life[700] + np.float32(1e-6))
-    assert not np.array_equal(first, _paint(titan_data_dir))
+    assert not np.array_equal(first, _paint(titan_data_dir, style))
+
+
+@in_every_style
+def test_every_picture_shows_its_ground_and_what_stands_on_it(style):
+    """A picture of one colour says nothing: five of the twelve levers are colours. Over many states, not one lucky
+    one.
+    """
+    from titan_hcl.expressive import his_brush
+    chance, empty = np.random.default_rng(5), 0
+    for n in range(24):
+        levers = chance.random(12)
+        picture = np.asarray(his_brush.paint(style, levers, n), float)
+        ground = his_brush._colours(dict(zip(his_brush.LEVERS, levers)))[0]
+        empty += not 0.01 < (np.abs(picture - np.array(ground)).max(2) > 40).mean() < 0.99
+    assert empty <= 1
 
 
 def test_his_ways_are_learned_once_and_kept(titan_data_dir, clock):
@@ -123,3 +147,10 @@ def test_where_he_stands_is_told_against_his_last_three_days(titan_data_dir, clo
     for far, expected in ((50, 1.0), (-50, 0.0)):
         _he_stands(known["middle"] + far * known["swing"] * known["ways"][0])
         assert _stands()[0][0] == expected
+
+
+def test_a_style_nobody_knows_becomes_one_of_his(titan_data_dir, clock):
+    _keep(titan_data_dir, _life(2000))
+    _he_stands(_life(2000)[700])
+    made = asyncio.run(ArtGenerateHelper(output_dir=str(titan_data_dir / "studio_exports")).execute({"style": "abstract"}))
+    assert made["success"] and made["art_style"] in STYLES

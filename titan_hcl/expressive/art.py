@@ -1,7 +1,6 @@
 """expressive/art.py Uses Pillow to generate procedural art seeded by epoch hashes. V2.0: Resolution scaling, NFT
 composite rendering, RGBA support.
 """
-import colorsys
 import math
 import hashlib
 import logging
@@ -12,10 +11,9 @@ import time
 import numpy as np
 from PIL import Image, ImageDraw
 
-logger = logging.getLogger(__name__)
+from titan_hcl.expressive.his_brush import LEVERS, paint
 
-LEVERS = ("ground", "line", "second", "colour", "light", "crowd", "stride", "grain", "bend", "order", "mirror", "turn")
-SWIRLS = 4
+logger = logging.getLogger(__name__)
 
 
 class ProceduralArtGen:
@@ -28,39 +26,14 @@ class ProceduralArtGen:
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
 
-    def paint_what_he_feels(self, levers, details: bytes, resolution: int = 512, return_image: bool = False):
-        """A field of lines that is wholly of his state (richer pictures). -> path, or the picture itself"""
-        p = dict(zip(LEVERS, (float(v) for v in levers), strict=True))
+    def paint_what_he_feels(self, levers, details: bytes, style: str = "flow_field") -> str:
+        """A picture that is wholly of his state (richer pictures), in one of his styles (`his_brush.STYLES`). -> its
+        path
+        """
         mark = hashlib.sha256(details + np.asarray(levers, "<f8").tobytes()).hexdigest()
-        chance = np.random.default_rng(int(mark, 16))
-        size, scale = 256, resolution * 2 / 256                 # thought in 256 steps, drawn twice as large as asked and made smaller: soft lines
-
-        def rgb(hue, strong, light):
-            return tuple(int(255 * v) for v in colorsys.hsv_to_rgb(0.8 * hue, strong, light))    # 0.8: the lowest and the highest are not both red
-        img = Image.new("RGB", (resolution * 2, resolution * 2), rgb(p["ground"], 0.7, 0.05 + 0.35 * p["light"]))
-        pen, many = ImageDraw.Draw(img), int(150 + 1100 * p["crowd"])
-        colours = [rgb(p[k], 0.25 + 0.75 * p["colour"], 0.9) for k in ("line", "second")]
-        at, phase = chance.uniform(0, size, (many, 2)), chance.uniform(0, 2 * np.pi, 2)
-        fine, first, mirrored = 0.008 + 0.07 * p["grain"], chance.random(many) < 0.65, chance.random(many) < p["mirror"]
-        eyes, turns = chance.uniform(0, size, (SWIRLS, 2)), chance.choice([-1.0, 1.0], SWIRLS)
-        track = [at]
-        for _ in range(36):
-            way = np.sin(at[:, 0] * fine + phase[0]) * np.cos(at[:, 1] * fine + phase[1]) * np.pi * 3 * p["bend"] + np.pi * p["turn"]
-            for (x, y), spin in zip(eyes, turns):
-                dx, dy = at[:, 0] - x, at[:, 1] - y
-                way = way + spin * 2.5 * p["bend"] * np.arctan2(dy, dx) * (4000.0 / (dx ** 2 + dy ** 2 + 4000.0))
-            way = way + chance.normal(size=many) * (1 - p["order"]) * 1.6
-            at = at + np.stack([np.cos(way), np.sin(way)], 1) * (0.6 + 4.5 * p["stride"])
-            track.append(at)
-        for line, one, twice in zip(np.stack(track, 1) * scale, first, mirrored):
-            for path in ([line, np.stack([size * scale - line[:, 0], line[:, 1]], 1)] if twice else [line]):
-                pen.line([tuple(v) for v in path], fill=colours[0 if one else 1], width=max(1, round(scale)), joint="curve")
-        img = img.resize((resolution, resolution), Image.LANCZOS)
-        if return_image:
-            return img
-        filepath = os.path.join(self.output_dir, f"felt_{mark[:16]}.jpg")
-        img.save(filepath, quality=92)
-        logger.info("Painted what he feels: %s (%s)", filepath, " ".join(f"{k}={v:.2f}" for k, v in p.items()))
+        filepath = os.path.join(self.output_dir, f"felt_{style}_{mark[:16]}.jpg")
+        paint(style, levers, int(mark, 16)).save(filepath, quality=92)
+        logger.info("Painted what he feels: %s (%s)", filepath, " ".join(f"{k}={v:.2f}" for k, v in zip(LEVERS, levers)))
         return filepath
 
     def generate_flow_field(
@@ -285,254 +258,4 @@ class ProceduralArtGen:
         filepath = os.path.join(self.output_dir, f"nft_composite_{state_root[:8]}.png")
         composite.save(filepath, format="PNG")
         logger.info("Generated NFT composite: %s", filepath)
-        return filepath
-
-    def generate_fractal(
-        self, state_root: str, age_nodes: int, avg_intensity: int,
-        resolution: int = 512, return_image: bool = False,
-    ):
-        """Generate a Mandelbrot/Julia fractal reflecting consciousness depth."""
-        random.seed(state_root)
-        width = height = resolution
-        seed_val = int(hashlib.md5(state_root.encode()).hexdigest()[:8], 16)
-
-        # Julia constant from spirit magnitude (age_nodes)
-        angle = (seed_val % 360) * math.pi / 180
-        r = 0.3 + (age_nodes / 100.0) * 0.5
-        c_real = r * math.cos(angle)
-        c_imag = r * math.sin(angle)
-
-        # Zoom from intensity
-        zoom = 0.8 + (avg_intensity / 10.0) * 2.5
-        max_iter = 80 + age_nodes
-
-        img = Image.new("RGB", (width, height), (0, 0, 0))
-        pixels = img.load()
-
-        # Color palette from mood
-        if avg_intensity >= 7:
-            palette = [(i * 3 % 256, i * 1 % 200, 40) for i in range(max_iter)]
-        elif avg_intensity <= 3:
-            palette = [(20, i * 2 % 200, i * 3 % 256) for i in range(max_iter)]
-        else:
-            palette = [(i * 2 % 200, i * 3 % 256, i * 1 % 200) for i in range(max_iter)]
-
-        for py in range(height):
-            for px in range(width):
-                zx = (px - width / 2) / (width / 2) / zoom
-                zy = (py - height / 2) / (height / 2) / zoom
-                i = 0
-                while zx * zx + zy * zy < 4 and i < max_iter:
-                    zx, zy = zx * zx - zy * zy + c_real, 2.0 * zx * zy + c_imag
-                    i += 1
-                if i < max_iter:
-                    pixels[px, py] = palette[i % len(palette)]
-
-        if return_image:
-            return img
-
-        filepath = os.path.join(self.output_dir, f"fractal_depth_{state_root[:8]}.jpg")
-        img.save(filepath, quality=90)
-        logger.info("Generated fractal: %s (c=%.3f+%.3fi, zoom=%.1f)", filepath, c_real, c_imag, zoom)
-        return filepath
-
-    def generate_cellular(
-        self, state_root: str, age_nodes: int, avg_intensity: int,
-        resolution: int = 512, return_image: bool = False,
-    ):
-        """Generate cellular automata art — emergent organic patterns."""
-        import numpy as np
-
-        random.seed(state_root)
-        width = height = resolution
-
-        # 2D cellular automata on fixed 128x128 grid (fast, then upscale)
-        grid_size = 128
-        grid = np.zeros((grid_size, grid_size), dtype=np.int8)
-
-        # Seed: scattered colonies. A cell needs neighbours: single cells far apart are all dead after one generation
-        side = 8
-        for _ in range(10 + age_nodes // 2):
-            row, col = random.randint(0, grid_size - 1), random.randint(0, grid_size - 1)
-            for i in range(side * side):
-                if random.random() < 0.4:
-                    grid[(row + i // side) % grid_size, (col + i % side) % grid_size] = 1
-
-        # Conway-like rules with mood-based threshold
-        birth = {3}
-        survive = {2, 3}
-        if avg_intensity >= 7:
-            birth = {3, 6}
-            survive = {2, 3, 4}
-        elif avg_intensity <= 3:
-            birth = {3}
-            survive = {2, 3, 4, 5}
-
-        generations = 20 + age_nodes // 2
-        life_count = np.zeros((grid_size, grid_size), dtype=np.float32)
-
-        for _gen in range(generations):
-            # Count neighbors with numpy roll (toroidal boundary)
-            neighbors = sum(
-                np.roll(np.roll(grid, dr, axis=0), dc, axis=1)
-                for dr in (-1, 0, 1) for dc in (-1, 0, 1)
-                if (dr, dc) != (0, 0)
-            )
-            # Apply rules
-            new_grid = np.zeros_like(grid)
-            for b in birth:
-                new_grid |= ((grid == 0) & (neighbors == b)).astype(np.int8)
-            for s in survive:
-                new_grid |= ((grid == 1) & (neighbors == s)).astype(np.int8)
-            life_count += new_grid.astype(np.float32)
-            grid = new_grid
-
-        # Render: color by life_count, upscale to resolution. The root, so that where life only passed through can be seen too
-        t = np.sqrt(life_count / (life_count.max() or 1.0))
-
-        rgb = np.zeros((grid_size, grid_size, 3), dtype=np.uint8)
-        if avg_intensity >= 7:
-            rgb[:, :, 0] = (200 * t).astype(np.uint8)
-            rgb[:, :, 1] = (80 * t).astype(np.uint8)
-            rgb[:, :, 2] = (30 * t).astype(np.uint8)
-        elif avg_intensity <= 3:
-            rgb[:, :, 0] = (30 * t).astype(np.uint8)
-            rgb[:, :, 1] = (100 * t).astype(np.uint8)
-            rgb[:, :, 2] = (200 * t).astype(np.uint8)
-        else:
-            rgb[:, :, 0] = (50 * t).astype(np.uint8)
-            rgb[:, :, 1] = (200 * t).astype(np.uint8)
-            rgb[:, :, 2] = (80 * t).astype(np.uint8)
-
-        # Background for dead cells
-        bg = np.array([5, 5, 10], dtype=np.uint8)
-        mask = life_count == 0
-        rgb[mask] = bg
-
-        img = Image.fromarray(rgb).resize((width, height), Image.NEAREST)
-
-        if return_image:
-            return img
-
-        filepath = os.path.join(self.output_dir, f"cellular_life_{state_root[:8]}.jpg")
-        img.save(filepath, quality=90)
-        logger.info("Generated cellular automata: %s (%d generations)", filepath, generations)
-        return filepath
-
-    def generate_geometric(
-        self, state_root: str, age_nodes: int, avg_intensity: int,
-        resolution: int = 512, return_image: bool = False,
-    ):
-        """Generate sacred geometry — concentric circles, polygons, golden spirals."""
-        random.seed(state_root)
-        width = height = resolution
-        seed_val = int(hashlib.md5(state_root.encode()).hexdigest()[:8], 16)
-
-        img = Image.new("RGB", (width, height), (8, 8, 15))
-        draw = ImageDraw.Draw(img)
-
-        cx, cy = width // 2, height // 2
-        layers = 5 + age_nodes // 10
-        max_radius = min(width, height) // 2 - 10
-
-        # Polygon sides from seed (3=triangle, up to 12=dodecagon)
-        sides = 3 + (seed_val % 10)
-
-        for layer in range(layers):
-            t = layer / max(1, layers - 1)
-            radius = int(max_radius * (0.1 + t * 0.9))
-            rotation = layer * (137.508 * math.pi / 180)  # Golden angle
-
-            # Draw polygon at this layer
-            points = []
-            for i in range(sides):
-                angle = rotation + (2 * math.pi * i / sides)
-                px = cx + radius * math.cos(angle)
-                py = cy + radius * math.sin(angle)
-                points.append((px, py))
-            points.append(points[0])  # Close
-
-            # Color gradient
-            if avg_intensity >= 7:
-                color = (int(180 * (1 - t)), int(100 * t), int(50 + 100 * t))
-            elif avg_intensity <= 3:
-                color = (int(50 * t), int(80 + 100 * t), int(180 * (1 - t)))
-            else:
-                color = (int(80 * t), int(180 * (1 - t)), int(100 + 80 * t))
-
-            draw.line(points, fill=color, width=max(1, 2 - layer // 10))
-
-            # Concentric circle at golden ratio
-            circle_r = int(radius * 0.618)
-            draw.ellipse(
-                [cx - circle_r, cy - circle_r, cx + circle_r, cy + circle_r],
-                outline=(*color, 100) if img.mode == "RGBA" else color,
-                width=1)
-
-        if return_image:
-            return img
-
-        filepath = os.path.join(self.output_dir, f"geometry_sacred_{state_root[:8]}.jpg")
-        img.save(filepath, quality=90)
-        logger.info("Generated sacred geometry: %s (%d-gon, %d layers)", filepath, sides, layers)
-        return filepath
-
-    def generate_noise_landscape(
-        self, state_root: str, age_nodes: int, avg_intensity: int,
-        resolution: int = 512, return_image: bool = False,
-    ):
-        """Generate Perlin-like noise landscape — terrain/cloud textures."""
-        random.seed(state_root)
-        width = height = resolution
-        seed_val = int(hashlib.md5(state_root.encode()).hexdigest()[:8], 16) / 100000.0
-
-        img = Image.new("RGB", (width, height))
-        pixels = img.load()
-
-        # Octave noise parameters from state
-        octaves = 3 + min(4, age_nodes // 20)
-        persistence = 0.4 + (avg_intensity / 10.0) * 0.3
-
-        for py in range(height):
-            for px in range(width):
-                val = 0.0
-                amplitude = 1.0
-                frequency = 0.005
-                for _oct in range(octaves):
-                    # Simple value noise via sin/cos combination
-                    nx = px * frequency + seed_val
-                    ny = py * frequency + seed_val * 0.7
-                    noise = (math.sin(nx * 1.3 + ny * 0.9) *
-                             math.cos(nx * 0.7 + ny * 1.1 + seed_val) *
-                             math.sin(nx * 0.4 + ny * 1.7 + seed_val * 2))
-                    val += noise * amplitude
-                    amplitude *= persistence
-                    frequency *= 2.0
-
-                # Normalize to 0-1
-                val = (val + 1.0) / 2.0
-                val = max(0.0, min(1.0, val))
-
-                # Color mapping
-                if avg_intensity >= 7:
-                    r = int(200 * val + 40 * (1 - val))
-                    g = int(80 * val + 20 * (1 - val))
-                    b = int(30 * val)
-                elif avg_intensity <= 3:
-                    r = int(20 * val)
-                    g = int(60 * val + 40 * (1 - val))
-                    b = int(180 * val + 40 * (1 - val))
-                else:
-                    r = int(40 * val + 20)
-                    g = int(150 * val + 30)
-                    b = int(80 * val + 40 * (1 - val))
-
-                pixels[px, py] = (r, g, b)
-
-        if return_image:
-            return img
-
-        filepath = os.path.join(self.output_dir, f"landscape_noise_{state_root[:8]}.jpg")
-        img.save(filepath, quality=90)
-        logger.info("Generated noise landscape: %s (%d octaves)", filepath, octaves)
         return filepath

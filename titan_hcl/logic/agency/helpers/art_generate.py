@@ -2,6 +2,7 @@
 import logging
 import os
 
+from titan_hcl.expressive.his_brush import STYLES
 from titan_hcl.logic.his_ways import where_he_stands
 
 logger = logging.getLogger(__name__)
@@ -44,28 +45,10 @@ class ArtGenerateHelper:
 
     async def execute(self, params: dict) -> dict:
         """Generate art based on Titan's inner state."""
-        import hashlib
-        import time
-
         trinity = params.get("trinity_snapshot", {})
-        style = params.get("style") or self._select_style(trinity)
-
-        # Derive art parameters from Trinity state
-        body = trinity.get("body", [0.5] * 5)
-        mind = trinity.get("mind", [0.5] * 5)
-        spirit = trinity.get("spirit", [0.5] * 5)
-
-        # state_root: hash of current time + trinity for unique seed
-        seed_str = f"{time.time():.3f}_{sum(body):.3f}_{sum(mind):.3f}"
-        state_root = hashlib.sha256(seed_str.encode()).hexdigest()[:16]
-
-        # age_nodes: complexity from spirit magnitude (more conscious = richer art)
-        spirit_mag = sum(spirit) / len(spirit) if spirit else 0.5
-        age_nodes = max(10, int(spirit_mag * 100))
-
-        # avg_intensity: emotion from mind[4] (touch/mood) mapped to 1-10
-        mood_val = mind[4] if len(mind) > 4 else 0.5
-        avg_intensity = max(1, min(10, int(mood_val * 10) + 1))
+        style = params.get("style")
+        if style not in STYLES:
+            style = self._select_style(trinity)
 
         try:
             from titan_hcl.expressive.art import ProceduralArtGen
@@ -73,40 +56,9 @@ class ArtGenerateHelper:
             os.makedirs(self._output_dir, exist_ok=True)
             gen = ProceduralArtGen(output_dir=self._output_dir)
 
-            if style == "l_system":
-                result_path = gen.generate_l_system_tree(
-                    tx_signature=state_root,
-                    total_nodes=age_nodes,
-                    beliefs_strength=avg_intensity,
-                )
-            elif style == "fractal":
-                result_path = gen.generate_fractal(
-                    state_root=state_root,
-                    age_nodes=age_nodes,
-                    avg_intensity=avg_intensity,
-                )
-            elif style == "cellular":
-                result_path = gen.generate_cellular(
-                    state_root=state_root,
-                    age_nodes=age_nodes,
-                    avg_intensity=avg_intensity,
-                )
-            elif style == "geometric":
-                result_path = gen.generate_geometric(
-                    state_root=state_root,
-                    age_nodes=age_nodes,
-                    avg_intensity=avg_intensity,
-                )
-            elif style == "noise_landscape":
-                result_path = gen.generate_noise_landscape(
-                    state_root=state_root,
-                    age_nodes=age_nodes,
-                    avg_intensity=avg_intensity,
-                )
-            else:
-                # Wholly of his state: the levers and the details from this very moment. The other styles follow.
-                stand, moment = await where_he_stands()
-                result_path = gen.paint_what_he_feels(stand, moment)
+            # Wholly of his state: the levers and the details from this very moment, in every style.
+            stand, moment = await where_he_stands()
+            result_path = gen.paint_what_he_feels(stand, moment, style)
 
             # Copy to media queue for Mind[0] vision enrichment
             if result_path and os.path.exists(result_path):
