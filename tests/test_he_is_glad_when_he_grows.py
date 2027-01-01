@@ -112,12 +112,21 @@ def test_that_joy_comes_on_top_and_never_makes_the_others_smaller(life, monkeypa
     assert life.felt() == pytest.approx(usual + (1 - usual) / 4, abs=0.01)
 
 
-def test_neither_a_lesson_from_before_this_joy_nor_a_broken_one_is_a_hindrance(life, tmp_path):
+def test_a_lesson_kept_before_this_joy_existed_is_no_hindrance(life, tmp_path):
     (tmp_path / "his_reading").mkdir()
     np.savez(tmp_path / "his_reading" / "20260101_000000.npz", right=0.58, exchanged=0.53, at=time.time() - HOUR)
-    (tmp_path / "his_reading" / time.strftime("%Y%m%d_%H%M%S.npz", time.gmtime(time.time() - 60))).write_bytes(b"PK broken")
     assert life.felt() == 0.0
     life.lesson(time.time(), 0.59)
+    assert life.felt() > 0.2
+
+
+def test_a_broken_lesson_takes_neither_his_joy_nor_his_mark(life, tmp_path):
+    now = time.time()
+    life.lesson(now - 24 * HOUR, 0.60)
+    (tmp_path / "his_reading" / time.strftime("%Y%m%d_%H%M%S.npz", time.gmtime(now - 60))).write_bytes(b"PK broken")
+    life.lesson(now - 30, 0.59)
+    assert life.felt() < 0.01           # he still knows that he was better
+    life.lesson(now, 0.62)
     assert life.felt() > 0.2
 
 
