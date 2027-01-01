@@ -55,7 +55,7 @@ def what_is_different(new: np.ndarray, before: np.ndarray) -> str:
     """The three of her scales in which this picture stands farthest from his five before it."""
     far = (new - before.mean(0)) / (before.std(0) + 1)
     return "; ".join(f"{'clearly' if abs(far[i]) > 1 else 'a little'} more {words[int(far[i] > 0)]} than {words[int(far[i] < 0)]}"
-                     for i in np.argsort(-abs(far), kind="stable")[:3] for words in [SCALES[i].split("-")])
+                     for i in np.argsort(-abs(far), kind="stable")[:3] if far[i] for words in [SCALES[i].split("-")]) or "much like the ones before"
 
 
 def _small(file: str) -> str:

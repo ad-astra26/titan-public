@@ -100,7 +100,7 @@ def what_his_eye_says(who: str) -> str:
     own = np.stack([np.frombuffer(m, "<f4") for m, in own])
     far = (np.frombuffer(seen, "<f4") - own.mean(0)) / (own.std(0) + 0.01)
     strongest = sorted(((max((far[p] for p in places), key=abs), more, less) for places, more, less in _IN_WORDS), key=lambda x: -abs(x[0]))[:3]
-    words = ", ".join(f"{'much ' if abs(f) > 2 else 'a little ' if abs(f) < 1 else ''}{more if f > 0 else less}" for f, more, less in strongest)
+    words = ", ".join(f"{more if f > 0 else less}{' (much)' if abs(f) > 2 else ' (a little)' if abs(f) < 1 else ''}" for f, more, less in strongest)
     when = time.strftime("%H:%M UTC", time.gmtime(at))
     return (f"### A picture was brought to you\n{who} painted it{' as an answer to a picture of yours' if to_work else ''}; it came at {when}.\n"
             f"Beside your own pictures of the last days, your own eye finds in it: {words}.\n"
