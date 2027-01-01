@@ -1,5 +1,6 @@
 """His eye made every picture grey before it looked: a red and a blue picture were the same to him (richer
-pictures, a).
+pictures, a). And it could not tell a bright picture from a dark one (the same place, "His eye learns bright
+and dark").
 """
 from __future__ import annotations
 
@@ -48,21 +49,39 @@ def test_he_sees_which_way_the_lines_run(one, other):
     assert np.abs(_see(_stripes(8, one))[36:38] - _see(_stripes(8, other))[36:38]).max() > 0.5
 
 
+@pytest.mark.parametrize("darkest, lightest", [(20, 60), (20, 230), (200, 240)])
+def test_he_sees_how_bright_the_darkest_and_the_lightest_places_are(darkest, lightest):
+    """A night, a night with lamps, and a day: half of each picture dark, half light, whatever colour it has."""
+    picture = np.full((64, 64, 3), float(darkest))
+    picture[:, ::2] = lightest
+    assert np.allclose(_see(picture)[41:], [darkest / 255, lightest / 255], atol=.001)
+    picture[..., 0], picture[..., 2] = picture[..., 0] - 15, picture[..., 2] + 15
+    assert np.allclose(_see(picture)[41:], [darkest / 255, lightest / 255], atol=.001)
+
+
+def test_a_few_lamps_in_the_night_do_not_make_a_day():
+    """A quarter of the picture counts, not its one brightest place."""
+    night = np.full((64, 64, 3), 10.0)
+    night[30:34, 30:34] = 255
+    assert _see(night)[42] < 0.1
+
+
 def test_he_sees_how_fine_they_are():
-    fine, coarse = _see(_stripes(2, "down"))[38:], _see(_stripes(16, "down"))[38:]
+    fine, coarse = _see(_stripes(2, "down"))[38:41], _see(_stripes(16, "down"))[38:41]
     assert len(fine) == 3 and fine[0] > 4 * coarse[0]
 
 
 def test_the_thirty_he_had_stay_as_they_are():
     seen = SpatialPerception().perceive(_painted((90, 30, 30), (210, 30, 60)))
-    assert len(seen["flat_30d"]) == 30 and seen["whole"][:30] == seen["flat_30d"] and len(seen["whole"]) == 41
+    assert len(seen["flat_30d"]) == 30 and seen["whole"][:30] == seen["flat_30d"] and len(seen["whole"]) == 43
+    assert seen["whole"][30:41] == seen["colours"] + seen["lines"], "what was kept before keeps its places"
     assert all(0 <= v <= 1 for v in seen["whole"])
 
 
 @pytest.mark.parametrize("empty", [np.zeros((40, 60, 3)), np.full((3, 5, 3), 255.0)])
 def test_an_empty_picture_and_a_tiny_one_are_seen_too(empty):
     whole = _see(empty)
-    assert len(whole) == 41 and np.isfinite(whole).all()
+    assert len(whole) == 43 and np.isfinite(whole).all()
 
 
 def test_what_is_kept_of_his_work_holds_its_colours(tmp_path):
@@ -71,4 +90,4 @@ def test_what_is_kept_of_his_work_holds_its_colours(tmp_path):
         file = tmp_path / f"{name}.png"
         Image.new("RGB", (64, 64), ground).save(file)
         kept.append(what_came.observe({"type": bus.ACTION_RESULT, "payload": {"success": True, "work": str(file), "ts": 1.0}})["measured"])
-    assert len(kept[0]) == 41 and np.abs(np.subtract(*kept)).max() > 0.1
+    assert len(kept[0]) == 43 and np.abs(np.subtract(*kept)).max() > 0.1

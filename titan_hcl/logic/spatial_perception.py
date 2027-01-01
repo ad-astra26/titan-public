@@ -7,6 +7,8 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+WHOLE = 30 + 6 + 5 + 2         # how many values "whole" holds; a new one goes to the end, so that what was kept before keeps its places
+
 
 class SpatialPerception:
     """General-purpose visual perception: RGB image -> 30D features."""
@@ -55,6 +57,7 @@ class SpatialPerception:
         res_r = _r(resonance)
         flat = phys_r + patt_r + spat_r + sem_r + jour_r + res_r
         colours, lines = _r(self._extract_colours(rgb_array / 255.0)), _r(self._extract_lines(gray / 255.0))
+        light = _r(self._extract_light(gray / 255.0))
 
         return {
             "physical": phys_r,
@@ -66,10 +69,11 @@ class SpatialPerception:
             "flat_30d": flat,
             "colours": colours,
             "lines": lines,
-            "whole": flat + colours + lines,
+            "light": light,
+            "whole": flat + colours + lines + light,
         }
 
-    # ── Colours (6D) and lines (5D) ──────────────────────────────────
+    # ── Colours (6D), lines (5D) and light (2D) ──────────────────────────────────
 
     @staticmethod
     def _extract_colours(rgb: np.ndarray) -> list[float]:
@@ -100,6 +104,15 @@ class SpatialPerception:
             if h and w:
                 gray = (gray[:h:2, :w:2] + gray[1:h:2, :w:2] + gray[:h:2, 1:w:2] + gray[1:h:2, 1:w:2]) / 4
         return [*way, *fine]
+
+    @staticmethod
+    def _extract_light(gray: np.ndarray) -> list[float]:
+        """The darkest quarter of the picture and its lightest. Together: how bright it is, and how far light and dark
+        lie apart.
+        """
+        by_light = np.sort(gray, axis=None)
+        quarter = max(1, by_light.size // 4)
+        return [by_light[:quarter].mean(), by_light[-quarter:].mean()]
 
     # ── Physical (5D): What the image LOOKS like ─────────────────────
 

@@ -15,11 +15,12 @@ from titan_hcl.core.shadow_data_dir import resolve_data_path
 from titan_hcl.logic.felt_lately import _rows
 from titan_hcl.logic.felt_record import whose_wish
 from titan_hcl.logic.fresh_against_usual import FEW, USUAL_GAP_FROM_S
+from titan_hcl.logic.spatial_perception import WHOLE
 from titan_hcl.modules.media_worker import AUDIO_EXTS, IMAGE_EXTS, _perceive_audio_15d, _perceive_image_30d
 
 HIMSELF = "himself"
 FOLDER = "brought"              # the works of others, in his data folder; never among his own
-_WHOLE = 41 * 4
+_WHOLE = WHOLE * 4
 # What his eye can say of a picture in plain words: the places of its values (`spatial_perception`), the word for more and the word for less. Places that mean
 # nearly the same stand together. Left out: what depends on the picture he looked at before, what is made of the others, and "beauty", which would be a mark.
 _IN_WORDS = (
@@ -28,7 +29,8 @@ _IN_WORDS = (
     ((6,), "pieces of more different size", "pieces more equal in size"), ((7,), "more steps between dark and light", "fewer steps between dark and light"),
     ((9,), "more that repeats", "less that repeats"), ((30, 31), "redder", "greener"), ((32,), "more change between red and green", "less change between red and green"),
     ((33, 34), "yellower", "bluer"), ((35,), "more change between yellow and blue", "less change between yellow and blue"),
-    ((36,), "lines more upright", "lines lying flatter"), ((37,), "lines rising more to the right", "lines falling more to the right"))
+    ((36,), "lines more upright", "lines lying flatter"), ((37,), "lines rising more to the right", "lines falling more to the right"),
+    ((41,), "its dark places brighter", "its dark places darker"), ((42,), "its light places brighter", "its light places less bright"))
 
 
 def kind_of(ending: str) -> Optional[str]:
