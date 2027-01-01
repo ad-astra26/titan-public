@@ -149,6 +149,7 @@ class FeltRecord:
             c.execute("CREATE TABLE IF NOT EXISTS heard(at REAL, who TEXT, known INTEGER, words INTEGER, felt BLOB, PRIMARY KEY (at, who))")
             c.execute("""CREATE TABLE IF NOT EXISTS answers(at REAL, who TEXT, kind TEXT, drive TEXT, wish REAL, to_work TEXT, file TEXT, measured BLOB,
                 PRIMARY KEY (at, who))""")
+            c.execute("CREATE INDEX IF NOT EXISTS answers_who ON answers(who, at)")
             c.execute("CREATE TABLE IF NOT EXISTS names(block TEXT, place INTEGER, name TEXT, PRIMARY KEY (block, place))")
             c.executemany("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", [(block, i, n) for block, names in FIXED.items() for i, n in enumerate(names)])
             self._names = dict(c.execute("SELECT name, place FROM names WHERE block = 'senses'"))

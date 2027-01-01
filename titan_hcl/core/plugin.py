@@ -1083,7 +1083,7 @@ class TitanHCL:
         for result in results:
             result["dispatch_source"] = _dispatch_source
             if (self._agency_assessment and result.get("success") is not None
-                    and _dispatch_source != "self_exploration"):
+                    and _dispatch_source == "neural_ns"):
                 try:
                     assessment = await self._agency_assessment.assess(result)
                     result["assessment"] = {

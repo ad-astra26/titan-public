@@ -113,6 +113,26 @@ async def world_answered(request: Request):
 
 
 # ---------------------------------------------------------------------------
+# POST /maker/ask-for-work — somebody asks him for a picture or a sound
+# ---------------------------------------------------------------------------
+@router.post("/ask-for-work")
+async def ask_for_work(request: Request):
+    """He makes it the way he makes his own: from what he feels now, in the style he chooses. Nobody pays him for it,
+    and nobody gives it a mark.
+    """
+    body = await request.json()
+    who, helper = str(body.get("who") or "").strip()[:80], {"picture": "art_generate", "sound": "audio_generate"}.get(body.get("kind"))
+    if not who or helper is None:
+        return {"status": "error", "detail": "who, and picture or sound as the kind, are required."}
+    wish = time.time()
+    if not request.app.state.titan_state.commands.publish(bus.OUTER_DISPATCH, "all", {
+            "signals": [{"system": "ART" if helper == "art_generate" else "MUSIC", "urgency": 0.0, "helpers": [helper], "wish": wish, "asked_by": who}],
+            "ts": wish, "source": "somebody_asked"}):
+        return {"status": "error", "detail": "He could not be asked."}
+    return _ok({"wish": wish})
+
+
+# ---------------------------------------------------------------------------
 # POST /maker/inject-memory — Direct Memory Injection
 # ---------------------------------------------------------------------------
 @router.post("/inject-memory")

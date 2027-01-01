@@ -11,7 +11,7 @@ import re
 import sqlite3
 import time
 
-from titan_hcl.logic import felt_words, lexicon
+from titan_hcl.logic import a_painters_lesson, felt_words, lexicon
 from titan_hcl.logic.sentence_judge import missed_words
 
 logger = logging.getLogger("titan.lesson_book")
@@ -108,10 +108,13 @@ class LessonBook:
         return None
 
     def calls(self, since: float) -> int:
-        """How often a teacher has spoken with him since then."""
+        """How often a teacher has spoken with him since then, and how often a model was asked for the lessons of his
+        visitors.
+        """
+        visitors = a_painters_lesson.calls(since)
         if not self._read("SELECT 1 FROM sqlite_master WHERE name='teacher_sessions'"):
-            return 0
-        return self._read("SELECT count(*) FROM teacher_sessions WHERE timestamp >= ?", (since,))[0][0]
+            return visitors
+        return visitors + self._read("SELECT count(*) FROM teacher_sessions WHERE timestamp >= ?", (since,))[0][0]
 
     def next_lesson(self) -> dict | None:
         """What did not stick comes first, every third lesson is his own wish, else the word he needs most."""

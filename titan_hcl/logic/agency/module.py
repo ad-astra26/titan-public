@@ -519,7 +519,9 @@ class AgencyModule:
                     continue
 
                 # V5: Check dispatch cooldown (expression rate limiting)
-                _cooldown = self._dispatch_cooldowns.get(helper_name, 0)
+                # The pause is between two works of his own; who asks him for one neither waits for it nor lengthens it.
+                asked_by = signal.get("asked_by")
+                _cooldown = 0 if asked_by else self._dispatch_cooldowns.get(helper_name, 0)
                 if _cooldown > 0:
                     _last_ts = self._last_dispatch_ts.get(helper_name, 0)
                     if time.time() - _last_ts < _cooldown:
@@ -563,10 +565,11 @@ class AgencyModule:
                         trinity_snapshot=trinity_snapshot,
                         helper_params=params,  # P0/fix#2: carry query/target so a revisit faithfully re-poses this no-prompt attempt
                     )
-                    action_result.update(drive=system, urge=urgency, wish=signal.get("wish"))      # wish: the moment his drive fired
+                    action_result.update(drive=asked_by or system, urge=urgency, wish=signal.get("wish"))      # wish: the moment his drive fired
                     results.append(action_result)
                     dispatched = True
-                    self._last_dispatch_ts[helper_name] = time.time()
+                    if not asked_by:
+                        self._last_dispatch_ts[helper_name] = time.time()
                     break  # Only dispatch first available helper
                 except Exception as e:
                     logger.warning("[Agency] Autonomy dispatch %s→%s failed: %s",

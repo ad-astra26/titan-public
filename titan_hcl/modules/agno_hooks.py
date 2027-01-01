@@ -2809,11 +2809,18 @@ def create_pre_hook(plugin):
             presence_context = ""
             recent_presence_context = ""
             logger.debug("[PreHook] presence block render skipped: %s", _pe_e)
+        # What his own eye sees of a picture this one brought him (step B); "" when nobody brought one.
+        try:
+            from titan_hcl.logic.what_came import what_his_eye_says
+            brought_context = await asyncio.to_thread(what_his_eye_says, user_id)
+        except Exception as _eye_err:  # noqa: BLE001 — he answers without it, and says so
+            brought_context = ""
+            logger.warning("[PreHook] what his eye sees could not be read: %s", _eye_err)
         # Inject context into agent's additional_context
         # V5: inner state sections + V6: MSL/CGN/social/reasoning enrichment
         injected = (presence_context + recent_presence_context + recent_turns_context +
                     perceptual_field_text + interface_coloring + consciousness_context +
-                    maker_context + voice_context + social_context + user_memory_context +
+                    maker_context + voice_context + social_context + brought_context + user_memory_context +
                     grounded_context + directive_context + status_context +
                     neuromod_context + embodied_context + temporal_context +
                     creative_context + metabolic_context + experience_context +
