@@ -30,7 +30,7 @@ def test_one_look_does_not_read_everything(store, when, tmp_path):
     its_owner(str(tmp_path / file))
     router, now = StoreRouter(data_dir=str(tmp_path)), time.time()
     db = router._connect(file)
-    lived = [(0.31 + 0.6 * ((k * 7919) % LIVED) / LIVED, now - 300 * (LIVED - k)) for k in range(LIVED)]
+    lived = [(round(0.9 - 0.5 * k / LIVED, 1), now - 300 * (LIVED - k)) for k in range(LIVED)]
     db.executemany(f"INSERT INTO {table} ({columns}) VALUES ({','.join('?' * (columns.count(',') + 1))})", [one(*x) for x in lived])
     db.commit()
     asked = ParsedQuery(temporal_start=now - 2 * DAY, temporal_end=now - DAY) if when == "a day" else ParsedQuery()
