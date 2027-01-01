@@ -331,8 +331,8 @@ class StoreRouter:
         cache[db_name] = pooled
         return pooled
 
-    def _time_filter(self, parsed: ParsedQuery, col: str = "created_at") -> tuple:
-        """Build SQL WHERE clause fragment for temporal filtering."""
+    def _time_filter(self, parsed: ParsedQuery, col: str) -> tuple:
+        """Build SQL WHERE clause fragment for temporal filtering. Each store says how its own table names the time."""
         if parsed.temporal_start and parsed.temporal_end:
             return f"AND {col} BETWEEN ? AND ?", [parsed.temporal_start, parsed.temporal_end]
         return "", []
@@ -349,7 +349,7 @@ class StoreRouter:
             for e in parsed.entities:
                 entity_filter += " AND word LIKE ?"
                 params.append(f"%{e}%")
-            time_sql, time_params = self._time_filter(parsed)
+            time_sql, time_params = self._time_filter(parsed, "created_at")
             rows = conn.execute(
                 f"SELECT word, word_type, confidence, times_produced, learning_phase, "
                 f"created_at FROM vocabulary WHERE 1=1 {entity_filter} {time_sql} "
@@ -396,7 +396,7 @@ class StoreRouter:
         if not conn:
             return []
         try:
-            time_sql, time_params = self._time_filter(parsed)
+            time_sql, time_params = self._time_filter(parsed, "created_at")
             entity_filter = ""
             params = []
             for e in parsed.entities:
@@ -450,7 +450,7 @@ class StoreRouter:
         if not conn:
             return []
         try:
-            time_sql, time_params = self._time_filter(parsed)
+            time_sql, time_params = self._time_filter(parsed, "timestamp")
             entity_filter = ""
             params = []
             for e in parsed.entities:
@@ -510,7 +510,7 @@ class StoreRouter:
         if not conn:
             return []
         try:
-            time_sql, time_params = self._time_filter(parsed)
+            time_sql, time_params = self._time_filter(parsed, "created_at")
             rows = conn.execute(
                 f"SELECT action_type, text, post_type, emotion, epoch, "
                 f"created_at, tweet_id, status "
@@ -578,7 +578,7 @@ class StoreRouter:
         if not conn:
             return []
         try:
-            time_sql, time_params = self._time_filter(parsed)
+            time_sql, time_params = self._time_filter(parsed, "created_at")
             entity_filter = ""
             params = []
             for entity in parsed.entities:
@@ -666,7 +666,7 @@ class StoreRouter:
         if not conn:
             return []
         try:
-            time_sql, time_params = self._time_filter(parsed)
+            time_sql, time_params = self._time_filter(parsed, "created_at")
             entity_filter = ""
             params = []
             for e in parsed.entities:

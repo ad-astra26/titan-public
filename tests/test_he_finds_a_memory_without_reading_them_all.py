@@ -9,6 +9,7 @@ import pytest
 from titan_hcl.logic.chain_archive import ChainArchive
 from titan_hcl.logic.episodic_memory import EpisodicMemory
 from titan_hcl.logic.experience_orchestrator import ExperienceOrchestrator
+from titan_hcl.logic.inner_memory import InnerMemoryStore
 from titan_hcl.logic.verified_context_builder import ParsedQuery, StoreRouter
 
 DAY, LIVED = 86400, 20000           # one thing in five minutes
@@ -52,3 +53,15 @@ def test_a_slow_look_says_which_store_it_was(tmp_path, monkeypatch, caplog):
     with caplog.at_level(logging.INFO):
         router.query_store("vocabulary", ParsedQuery(), 5)
     assert "vocabulary" in caplog.text and "2.5 s" in caplog.text
+
+
+def test_a_question_about_yesterday_finds_whom_of_his_kin_he_met(tmp_path):
+    """The table names its time otherwise than the others; the search failed and he knew of no meeting."""
+    InnerMemoryStore(str(tmp_path / "inner_memory.db"))
+    router, now = StoreRouter(data_dir=str(tmp_path)), time.time()
+    db = router._connect("inner_memory.db")
+    db.executemany("INSERT INTO kin_encounters (timestamp, kin_pubkey, resonance, my_emotion, kin_emotion, exchange_type, epoch_id) VALUES (?, ?, 0.5, 'a', 'b', 'c', 1)",
+                   [(now - 3 * DAY, "early"), (now - 1.5 * DAY, "yesterday"), (now, "today")])
+    db.commit()
+    found = router.query_store("kin_encounters", ParsedQuery(temporal_start=now - 2 * DAY, temporal_end=now - DAY), 5)
+    assert [r["timestamp"] for r in found] == [now - 1.5 * DAY]
