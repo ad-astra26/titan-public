@@ -21,8 +21,7 @@ strength 0.1 to 1. Fill the canvas; use three to six colours that belong togethe
 
 
 def _num(value, least: float, most: float) -> float:
-    value = float(value)
-    return least if value != value else min(most, max(least, value))
+    return min(most, max(least, float(value)))      # "not a number" becomes the least
 
 
 def _colour(text) -> np.ndarray:
