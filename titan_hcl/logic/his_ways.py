@@ -76,17 +76,27 @@ async def how_he_stands_now() -> list[np.ndarray]:
     return [look for look in seen if look is not None]
 
 
-async def where_he_stands() -> tuple[np.ndarray, bytes]:
-    """-> (for each of his ways 0 to 1, and one half where there is none yet; the exact values of the moment, from
-    which a work takes its details).
+async def where_he_stood(minutes: int) -> tuple[np.ndarray, bytes]:
+    """-> (for each of his last minutes, now as the last of them, where he stood in each of his ways: 0 to 1, and one
+    half where there is none yet; the exact values of this moment, from which a work takes its details). Minutes
+    he did not live, or that are not in his record, are missing.
     """
-    looks = await how_he_stands_now()
-    minutes, state = _lines(time.time())
-    stand = np.full(WAYS, 0.5)
+    looks, clock = await how_he_stands_now(), time.time()
+    lived, state = _lines(clock)
+    details = b"".join(look.tobytes() for look in looks)
     if not looks or len(state) < 2:
         logger.warning("[HisWays] this work is not of his state: %d looks into himself, %d minutes of his record", len(looks), len(state))
-        return stand, b"".join(look.tobytes() for look in looks)
-    known = his_ways(state, minutes)
+        return np.full((1, WAYS), 0.5), details
+    known = his_ways(state, lived)
     now, before = (((x - known["middle"]) / known["swing"]) @ known["ways"].T for x in (np.mean(looks, 0), state))
-    stand[:len(now)] = (before < now).mean(0)
-    return stand, b"".join(look.tobytes() for look in looks)
+    lately = before[lived >= clock - 60.0 * (minutes + 1)][-(minutes - 1):] if minutes > 1 else before[:0]
+    stood = np.full((len(lately) + 1, WAYS), 0.5)
+    for stand, then in zip(stood, (*lately, now)):
+        stand[:len(then)] = (before < then).mean(0)
+    return stood, details
+
+
+async def where_he_stands() -> tuple[np.ndarray, bytes]:
+    """The same for this moment alone."""
+    stood, details = await where_he_stood(1)
+    return stood[-1], details

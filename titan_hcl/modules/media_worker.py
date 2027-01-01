@@ -344,7 +344,8 @@ def _perceive_audio_15d(fpath: Path) -> dict | None:
         samples, sr = _load_audio_samples(fpath)
         if samples is None or len(samples) < sr:
             return None
-        return _get_audio_perception().perceive(samples, sr)
+        heard = _get_audio_perception().perceive(samples, sr)
+        return {**heard, "whole": [v for phrase in _get_audio_perception().listen(samples, sr) for v in phrase]}
     except Exception as e:
         logger.warning("[MediaWorker] 15D audio perception error: %s", e)
         return None
@@ -488,10 +489,8 @@ def _load_audio_samples(fpath: Path) -> tuple:
         # Convert to mono, 16kHz for consistent analysis
         audio = audio.set_channels(1).set_frame_rate(16000)
         samples = np.array(audio.get_array_of_samples(), dtype=np.float64)
-        # Normalize to -1.0 to 1.0
-        max_val = np.max(np.abs(samples)) + 1e-10
-        samples = samples / max_val
-        return samples, 16000
+        # To -1.0 to 1.0 by what is possible, not by the loudest in the piece: he hears how loud it is
+        return samples / audio.max_possible_amplitude, 16000
     except Exception as e:
         logger.warning("[MediaWorker] Audio load failed: %s", e)
         return None, 0

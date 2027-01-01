@@ -149,23 +149,23 @@ class TestAudioGenerateHelper:
         helper = AudioGenerateHelper(
             output_dir=str(tmp_path / "audio"),
             media_queue_dir=str(tmp_path / "queue"),
-            max_duration=5,
+            max_duration=15,
         )
         result = await helper.execute({
             "mode": "trinity",
-            "duration": 999,  # should be capped to 5
+            "duration": 999,  # should be capped to 15: one phrase
             "body": [0.5] * 5,
             "mind": [0.5] * 5,
             "spirit": [0.5] * 5,
         })
         assert result["success"] is True
-        # File should be ~5s not 999s. Use rglob — file lands under
+        # File should be 15 s, not 999 s. Use rglob — file lands under
         # output_dir/expression_audio/ subdir.
         audio_files = list((tmp_path / "audio").rglob("*.wav"))
         assert len(audio_files) >= 1, \
             "duration-cap test produced no audio files"
-        # 5s at 44100Hz * 2 bytes = ~441KB, not ~88MB
-        assert audio_files[0].stat().st_size < 500_000
+        # 15 s at 44100 Hz * 2 bytes, and the head of the file
+        assert audio_files[0].stat().st_size < 15 * 44100 * 2 + 100
 
     @pytest.mark.asyncio
     async def test_extreme_tensor_values(self, tmp_path):

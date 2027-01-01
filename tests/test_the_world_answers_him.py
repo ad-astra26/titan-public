@@ -93,7 +93,7 @@ def test_what_he_made_himself_goes_through_the_same_door(home, refs, him, titan_
     ended = [m for ask in _asked(refs, wish) for m in _does(home, ask) if m["type"] == bus.ACTION_RESULT]
     line, = _keep(titan_data_dir, _observed(refs, *ended), lambda a: a)
     assert (line["who"], line["kind"], line["drive"], line["wish"]) == ("himself", "sound", "MUSIC", wish["payload"]["ts"])
-    assert len(np.frombuffer(line["measured"], "<f4")) == 15
+    assert len(np.frombuffer(line["measured"], "<f4")) == 28, "one phrase, as his whole ear hears it"
 
 
 def test_a_work_from_his_search_for_balance_stands_beside_what_was_out_of_balance(home, refs, him, titan_data_dir):  # noqa: F811

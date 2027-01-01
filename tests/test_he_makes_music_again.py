@@ -8,7 +8,9 @@ import numpy as np
 import pytest
 
 from titan_hcl import bus
-from titan_hcl.core.state_registry import INNER_BODY_5D, INNER_MIND_15D, INNER_SPIRIT_45D, StateRegistryWriter
+from titan_hcl.core.state_registry import (
+    INNER_BODY_5D, INNER_MIND_15D, INNER_SPIRIT_45D, OUTER_BODY_5D, OUTER_MIND_15D, OUTER_SPIRIT_45D, StateRegistryWriter)
+from titan_hcl.logic import his_ways
 from titan_hcl.logic.outer_interface import OuterInterface
 from titan_hcl.modules import expression_worker, outer_interface_worker as oiw
 
@@ -30,11 +32,13 @@ def home(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data").mkdir()
     monkeypatch.setenv("TITAN_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(his_ways, "LOOK_S", 0.0)
     return tmp_path
 
 
 def _feels(home, body, mind, spirit):
-    for spec, level in ((INNER_BODY_5D, body), (INNER_MIND_15D, mind), (INNER_SPIRIT_45D, spirit)):
+    for spec, level in ((INNER_BODY_5D, body), (INNER_MIND_15D, mind), (INNER_SPIRIT_45D, spirit),
+                        (OUTER_BODY_5D, body), (OUTER_MIND_15D, mind), (OUTER_SPIRIT_45D, spirit)):
         StateRegistryWriter(spec, home / "shm").write(np.full(spec.shape, level, dtype="<f4"))
 
 
@@ -97,7 +101,7 @@ def test_a_fire_of_music_becomes_a_sound_he_can_hear(home, refs):
     works = _plays(home, asked[0])
     assert len(works) == 1, "no sound lies where he listens"
     with wave.open(str(works[0])) as sound:
-        assert sound.getnframes() / sound.getframerate() == 42, "half a minute, and longer the fuller his spirit is"
+        assert sound.getnframes() / sound.getframerate() == 15, "his first minute: one phrase, and no minute is invented"
 
 
 def test_the_sound_is_made_from_what_he_feels(home, refs):

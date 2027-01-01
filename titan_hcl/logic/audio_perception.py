@@ -6,6 +6,12 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+PHRASE_S = 15               # he listens in phrases of this length, and plays in them (`expressive/his_music.py`)
+
+# How strongly each of the twelve tones belongs to a major and to a minor key (Krumhansl and Kessler, 1982)
+_MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+_MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+
 
 class AudioPerception:
     """General-purpose audio perception: sample array -> 15D features."""
@@ -50,6 +56,45 @@ class AudioPerception:
             "temporal": temp_r,
             "flat_15d": phys_r + patt_r + temp_r,
         }
+
+    def listen(self, samples: np.ndarray, sr: int = 16000) -> list[list[float]]:
+        """-> for each phrase 28 values of 0 to 1: the fifteen, and the thirteen of `_what_else`. The samples keep their
+        loudness: 1 is the loudest there is.
+        """
+        phrases = np.array_split(samples, max(1, round(len(samples) / sr / PHRASE_S)))
+        return [AudioPerception().perceive(x, sr)["flat_15d"] + self._what_else(x, sr) for x in phrases]
+
+    @staticmethod
+    def _what_else(x: np.ndarray, sr: int) -> list[float]:
+        """Loud, high, the key (two values: its place on the circle of fifths), bright or dark mode, fast, steady, how
+        many notes, low sound, sharp sound, how much changes, how much is silent, how unclear the harmony is.
+        """
+        size = 8192
+        power = np.abs(np.fft.rfft(np.lib.stride_tricks.sliding_window_view(x, size)[::size // 2] * np.hanning(size), axis=1))
+        hz = np.fft.rfftfreq(size, 1 / sr)
+        sings = (hz > 60) & (hz < 2100)
+        tones, octaves = power[:, sings].mean(0) ** 2, np.log2(hz[sings] / 440)
+        clear = np.abs(octaves * 12 - np.round(octaves * 12)) < 0.35
+        twelve = np.bincount(np.round(octaves[clear] * 12).astype(int) % 12, tones[clear], 12)
+        twelve = np.sqrt(twelve / (twelve.sum() + 1e-9))
+
+        def fits(key) -> float:
+            around = [float(((twelve - twelve.mean()) * (np.roll(key, k) - key.mean())).sum()) for k in range(12)]
+            return max(around) / (len(key) * twelve.std() * key.std() + 1e-9)
+        place = (twelve ** 2 * np.exp(2j * np.pi * np.arange(12) * 7 / 12)).sum()
+        # How its loudness moves, in steps of 16 ms
+        step = sr * 16 // 1000
+        level = np.sqrt((x[:len(x) // step * step].reshape(-1, step) ** 2).mean(1))
+        rises = np.maximum(np.diff(np.log(level + 1e-3)), 0)
+        moved = np.abs(np.fft.rfft(rises - rises.mean(), 2 * len(rises))) ** 2
+        again, after = np.fft.irfft(moved)[:len(rises)], np.arange(len(rises)) * 0.016
+        beat = (after > 0.15) & (after < 1.4)
+        whole = (power ** 2).mean(0)
+        said = [2 * np.sqrt((x ** 2).mean()), ((octaves * tones).sum() / (tones.sum() + 1e-9) + 3) / 5, 0.5 + place.real / 2, 0.5 + place.imag / 2,
+                0.5 + fits(_MAJOR) - fits(_MINOR), 1 - after[beat][again[beat].argmax()] / 1.4, again[beat].max() / (again[0] + 1e-9), 4 * (rises > 0.35).mean(),
+                whole[hz < 130].sum() / (whole.sum() + 1e-9), 1 + np.log10(whole[hz > 2000].sum() / (whole.sum() + 1e-9) + 1e-6) / 6,
+                np.maximum(np.diff(np.log1p(5 * power), axis=0), 0).mean(), (level < level.max() * 0.25).mean(), 1 - twelve.max()]
+        return [round(float(np.clip(np.nan_to_num(v), 0, 1)), 4) for v in said]
 
     def _neutral(self) -> dict:
         """Return neutral features when audio is too short."""

@@ -5,6 +5,8 @@ import os
 import shutil
 
 from titan_hcl.logic.agency.helpers import keep_works
+from titan_hcl.logic.audio_perception import PHRASE_S
+from titan_hcl.logic.his_ways import where_he_stood
 
 logger = logging.getLogger(__name__)
 
@@ -90,22 +92,11 @@ class AudioGenerateHelper:
         return int(30 + max(0, self._max_duration - 30) * fullness)
 
     async def _trinity_mode(self, gen, params: dict) -> dict:
-        """Generate Trinity sonification from tensor state."""
-        # Extract tensors from trinity_snapshot (injected by Agency) or direct params
-        trinity = params.get("trinity_snapshot", {})
-        body = params.get("body", trinity.get("body", [0.5] * 5))
-        mind = params.get("mind", trinity.get("mind", [0.5] * 5))
-        spirit = params.get("spirit", trinity.get("spirit", [0.5] * 5))
-        loss = params.get("middle_path_loss", trinity.get("loss", 0.5))
-        duration = min(params.get("duration") or self._how_long(spirit), self._max_duration)
-
-        filepath = gen.generate_trinity_sonification(
-            body=body,
-            mind=mind,
-            spirit=spirit,
-            middle_path_loss=loss,
-            duration_seconds=duration,
-        )
+        """His last minutes as a piece of music."""
+        seconds = min(params.get("duration") or self._how_long(params.get("trinity_snapshot", {}).get("spirit", [])), self._max_duration)
+        moments, now = await where_he_stood(max(1, round(seconds / PHRASE_S)))
+        filepath = await asyncio.to_thread(gen.play_what_he_lived, moments, now)
+        duration = PHRASE_S * len(moments)
 
         # Close the enrichment loop: copy to media_queue for MediaWorker digest
         self._enqueue_for_perception(filepath)
