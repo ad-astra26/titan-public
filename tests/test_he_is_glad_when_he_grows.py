@@ -1,14 +1,18 @@
 """His joy of growing: a word that is new, a word he has understood, a right answer about something he was
-taught. Each is felt against what is usual for him, and fades.
+taught, and that he reads his own feelings better than ever before. Each is felt against what is usual for
+him, and fades.
 """
 import re
 import sqlite3
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
+from tests.test_he_feels_through_the_door import NOW, _Life
 from titan_hcl.api.shm_reader_bank import ShmReaderBank
+from titan_hcl.logic import what_a_picture_says as reading
 from titan_hcl.logic.inner_memory import InnerMemoryStore
 from titan_hcl.logic.language_pipeline import update_language_stats
 from titan_hcl.logic.language_state_publisher import LanguageStatePublisher
@@ -20,8 +24,9 @@ HOUR = 3600.0
 
 
 @pytest.fixture
-def life(tmp_path):
+def life(tmp_path, monkeypatch):
     """His real stores, and what his outer spirit is given of them."""
+    monkeypatch.setenv("TITAN_DATA_DIR", str(tmp_path))
     path = str(tmp_path / "inner_memory.db")
     InnerMemoryStore(path)
     db = sqlite3.connect(path, isolation_level=None)
@@ -34,6 +39,12 @@ def life(tmp_path):
         def answer(self, when, right=1, lesson=1):
             db.execute("INSERT INTO lesson_checks (lesson_id, topic, round, asked_at, candidates, expected, answer, is_right, answered_by) "
                        "VALUES (?, 'calm', 1, ?, '[]', 'still', 'still', ?, 'meaning')", (lesson, when, right))
+
+        def lesson(self, when, right, highest_by_luck=0.53, spread=0.015):
+            """One lesson in his sleep, with this score."""
+            monkeypatch.setattr(reading, "learn", lambda now: {"right": right, "exchanged": highest_by_luck, "luck": spread, "pictures": 300, "at": when,
+                                                               "lives": np.ones(3, bool)})
+            reading.lesson()
 
         def felt(self) -> float:
             LanguageStatePublisher("T_GROWS").publish(update_language_stats(path))
@@ -70,3 +81,51 @@ def test_the_program_that_makes_his_spirit_reads_the_same_name():
     assert '"growth_share"' in line and "vocab_stats" in line
     for lost in ("composition_level_24h_ago", "producible_delta_24h", "distinct_fired_24h"):
         assert lost not in product, f"{lost} is written by nobody"
+
+
+def test_he_is_glad_when_he_reads_himself_better_than_ever_before(life, monkeypatch):
+    now = time.time()
+    day = 24 * HOUR
+    scores = [(0.52, False), (0.57, True), (0.58, False), (0.56, False), (0.583, False), (0.586, True), (0.55, False), (0.60, False), (0.602, True)]
+    for n, (score, glad) in enumerate(scores):
+        at = now + n * day
+        monkeypatch.setattr(time, "time", lambda at=at: at + 60)
+        life.lesson(at, score)
+        # From the second on also what came before is in his usual; a day later nothing of it is left.
+        assert (life.felt() > 0.2) == glad, f"lesson {n + 1}, {score:.1%}: {life.felt():.3f}"
+    monkeypatch.setattr(time, "time", lambda: at + 2 * HOUR)
+    assert 0.05 < life.felt() < 0.2
+    monkeypatch.setattr(time, "time", lambda: at + 6 * HOUR)
+    assert life.felt() < 0.01
+
+
+def test_that_joy_comes_on_top_and_never_makes_the_others_smaller(life, monkeypatch):
+    now = time.time()
+    for k in range(40):
+        life.word(f"word{k}", new=now - k * HOUR, understood=now - k * HOUR - 600)
+        life.answer(now - k * HOUR - 1200)
+    usual = life.felt()
+    assert 0.3 < usual < 0.7
+    life.lesson(now - 5 * HOUR, 0.50)          # no joy in this one
+    assert life.felt() == pytest.approx(usual, abs=0.01)
+    life.lesson(now, 0.60)
+    assert life.felt() == pytest.approx(usual + (1 - usual) / 4, abs=0.01)
+
+
+def test_neither_a_lesson_from_before_this_joy_nor_a_broken_one_is_a_hindrance(life, tmp_path):
+    (tmp_path / "his_reading").mkdir()
+    np.savez(tmp_path / "his_reading" / "20260101_000000.npz", right=0.58, exchanged=0.53, at=time.time() - HOUR)
+    (tmp_path / "his_reading" / time.strftime("%Y%m%d_%H%M%S.npz", time.gmtime(time.time() - 60))).write_bytes(b"PK broken")
+    assert life.felt() == 0.0
+    life.lesson(time.time(), 0.59)
+    assert life.felt() > 0.2
+
+
+def test_the_spread_of_luck_comes_from_the_lesson_itself(tmp_path, monkeypatch):
+    """It is how far the tries with exchanged pictures lie apart: the highest of forty is about two of it above one
+    half.
+    """
+    monkeypatch.setenv("TITAN_DATA_DIR", str(tmp_path))
+    _Life(tmp_path, true=False)
+    known = reading.learn(NOW)
+    assert 1.0 < (known["exchanged"] - 0.5) / known["luck"] < 4.0

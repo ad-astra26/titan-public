@@ -7,7 +7,7 @@ import re
 import sqlite3
 import time
 from typing import Optional
-from titan_hcl.logic import felt_words, lexicon
+from titan_hcl.logic import felt_words, lexicon, what_a_picture_says
 from titan_hcl.logic.fresh_against_usual import USUAL_GAP_FROM_S, FreshAgainstUsual
 from titan_hcl.utils.silent_swallow import swallow_warn
 
@@ -538,7 +538,9 @@ _WAYS_HE_GROWS = (
 
 
 def _joy_of_growing(conn, now: float) -> float:
-    """0 to 1: how much he has grown lately against what is usual for him, the mean over the ways he grows."""
+    """0 to 1: how much he has grown lately against what is usual for him, the mean over three ways he grows, and a
+    fourth on top.
+    """
     felt = []
     for moments in _WAYS_HE_GROWS:
         try:
@@ -547,7 +549,9 @@ def _joy_of_growing(conn, now: float) -> float:
             logger.debug("[LanguagePipeline] a way of growing cannot be read: %s", e)
             rows = []
         felt.append(FreshAgainstUsual(row[0] for row in rows).felt_share(now))
-    return sum(felt) / len(felt)
+    three, since = sum(felt) / len(felt), now - USUAL_GAP_FROM_S
+    fourth = FreshAgainstUsual(what_a_picture_says.when_he_grew(since)).felt_share(now)
+    return three + (1.0 - three) * fourth / (len(felt) + 1)
 
 
 def update_language_stats(

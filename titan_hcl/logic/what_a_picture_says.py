@@ -8,8 +8,10 @@ import os
 import sqlite3
 import time
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -33,6 +35,7 @@ HIS_BRUSH = "%/felt^_%"                  # so are the pictures named that he pai
 MOST, LEAST = 400, 4 * len(ALONE)       # pictures he learns from: more do not help; fewer than four for each value of his eye say nothing
 NEAR_S, EXCHANGED, QUARTERS = 3 * 3600, 40, 4
 STILL = 0.005                           # a value that swings less than this in three days does not move in him
+_NAME = "%Y%m%d_%H%M%S.npz"              # of a lesson in `data/his_reading/`: in the order of time
 FURTHEST = 3.0                          # one value never says more than three of its swings
 
 
@@ -143,13 +146,48 @@ def learn(now: float) -> Optional[dict]:
     tries = [read(x[np.concatenate([chance.permutation(np.flatnonzero(quarter == q)) for q in range(QUARTERS)])]) for _ in range(EXCHANGED)]
     half, hour = how_he_moves(minute[lately], state[lately][:, lives])
     return {**line(x, y), "lives": lives, "swings": state[lately].std(0), "half_minutes": half, "usual_hour": hour, "pictures": len(at), "right": read(x),
-            "exchanged": max(tries), "at": now}
+            "exchanged": max(tries), "luck": float(np.std(tries)), "at": now}
+
+
+def has_he_grown(known: dict, before: Optional[dict]) -> dict:
+    """What this lesson adds to what he knows: `grew`, is it a joy, and `mark`, the score of his last joy. Slow
+    progress adds up until it passes the mark.
+    """
+    mark = float((before or {}).get("mark", 0.0))        # a lesson kept before this joy existed has none
+    grew = he_can_read_himself(known) and known["right"] > mark + known["luck"]
+    return {"grew": grew, "mark": known["right"] if grew else mark}
+
+
+def _read(file: Path) -> Optional[dict]:
+    try:
+        with np.load(file) as known:
+            return dict(known)
+    except (OSError, ValueError, BadZipFile) as e:      # one broken file stops neither his learning nor what he knows of his language
+        logger.warning("[HisReading] %s cannot be read: %s", file.name, e)
+        return None
+
+
+@lru_cache(maxsize=256)
+def _joy_in(file: Path) -> Optional[float]:
+    """When he grew in this lesson. A lesson is never written again, so each is read once."""
+    known = _read(file)
+    return float(known["at"]) if known and known.get("grew", False) else None
+
+
+def when_he_grew(since: float) -> list[float]:
+    """The lessons since then in which he read himself better than ever before."""
+    first = time.strftime(_NAME, time.gmtime(since))
+    return [at for file in _lessons() if file.name >= first and (at := _joy_in(file)) is not None]
+
+
+def _lessons() -> list[Path]:
+    return sorted(Path(resolve_data_path("his_reading")).glob("*.npz"))
 
 
 def keep(known: dict) -> Path:
     folder = Path(resolve_data_path("his_reading"))
     folder.mkdir(parents=True, exist_ok=True)
-    name, half = folder / time.strftime("%Y%m%d_%H%M%S.npz", time.gmtime(known["at"])), folder / f".half_{os.getpid()}"
+    name, half = folder / time.strftime(_NAME, time.gmtime(known["at"])), folder / f".half_{os.getpid()}"
     with open(half, "wb") as f:
         np.savez(f, **known)
         f.flush()
@@ -165,19 +203,17 @@ def lesson() -> None:
         if known is None:
             logger.info("[HisReading] too few of his own pictures yet")
             return
-        logger.info("[HisReading] learned from %d of his pictures: he finds the true moment in %.1f %%, with exchanged ones at most in %.1f %%; %s; kept in %s",
+        known |= has_he_grown(known, what_he_knows())
+        logger.info("[HisReading] learned from %d of his pictures: he finds the true moment in %.1f %%, with exchanged ones at most in %.1f %%; %s%s; kept in %s",
                     known["pictures"], 100 * known["right"], 100 * known["exchanged"],
-                    "pictures of others move him" if he_can_read_himself(known) else "pictures of others do not move him yet", keep(known))
+                    "pictures of others move him" if he_can_read_himself(known) else "pictures of others do not move him yet",
+                    "; better than ever before" if known["grew"] else "", keep(known))
     except Exception as e:  # noqa: BLE001 — he goes on with what he knew before
         logger.warning("[HisReading] the lesson failed: %s", e, exc_info=True)
 
 
 def what_he_knows() -> Optional[dict]:
-    kept = sorted(Path(resolve_data_path("his_reading")).glob("*.npz"))
-    if not kept:
-        return None
-    with np.load(kept[-1]) as known:
-        return dict(known)
+    return next((known for file in reversed(_lessons()) if (known := _read(file))), None)
 
 
 def he_can_read_himself(known: dict) -> bool:
