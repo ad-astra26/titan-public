@@ -1345,6 +1345,7 @@
 "outer_interface.enabled" = {type="bool", constraint="", reload="hot", owner=["outer_interface_worker"], sensitive=false}
 "outer_interface.kin_signature_cadence_s" = {type="float", constraint=">0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
 "outer_interface.kin_society_cadence_s" = {type="float", constraint=">0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
+"outer_interface.moved_by_pictures" = {type="bool", constraint="", reload="hot", owner=["outer_interface_worker"], sensitive=false}
 "outer_interface.publisher_cadence_s" = {type="float", constraint=">0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
 "outer_interface.save_recipes_every_s" = {type="float", constraint=">0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
 "outer_interface.self_exploration_cadence_s" = {type="float", constraint=">0", reload="hot", owner=["outer_interface_worker"], sensitive=false}
