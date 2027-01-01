@@ -9,6 +9,7 @@ pub mod checkpoint;
 pub mod content_hash;
 pub mod drift_warn;
 pub mod error;
+pub mod felt_push;
 pub mod filter_apply;
 pub mod firing_payload;
 pub mod ground_up;
@@ -44,6 +45,7 @@ pub use crate::checkpoint::{
 pub use crate::content_hash::ContentGate;
 pub use crate::drift_warn::{DriftAggregator, DRIFT_WARN_MIN_INTERVAL};
 pub use crate::error::{DaemonError, DaemonResult};
+pub use crate::felt_push::{HeldPush, FELT_PUSH_TOPIC};
 pub use crate::filter_apply::{
     apply_multipliers, apply_spirit_strength, compose_multipliers, compose_multipliers_default,
     EmaSmoother, FILTER_DOWN_EMA_SMOOTHING, MULTIPLIER_CEIL, MULTIPLIER_FLOOR,

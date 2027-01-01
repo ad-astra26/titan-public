@@ -149,6 +149,9 @@ class FeltRecord:
             c.execute("CREATE TABLE IF NOT EXISTS heard(at REAL, who TEXT, known INTEGER, words INTEGER, felt BLOB, PRIMARY KEY (at, who))")
             c.execute("""CREATE TABLE IF NOT EXISTS answers(at REAL, who TEXT, kind TEXT, drive TEXT, wish REAL, to_work TEXT, file TEXT, measured BLOB,
                 PRIMARY KEY (at, who))""")
+            # of a picture somebody brought: what it said to him, and what was added to his body and mind (`what_a_picture_says.py`). Nothing: nothing was.
+            for column in {"said", "push"} - {row[1] for row in c.execute("PRAGMA table_info(answers)")}:
+                c.execute(f"ALTER TABLE answers ADD COLUMN {column} BLOB")
             c.execute("CREATE INDEX IF NOT EXISTS answers_who ON answers(who, at)")
             c.execute("CREATE TABLE IF NOT EXISTS names(block TEXT, place INTEGER, name TEXT, PRIMARY KEY (block, place))")
             c.executemany("INSERT OR IGNORE INTO names VALUES (?, ?, ?)", [(block, i, n) for block, names in FIXED.items() for i, n in enumerate(names)])
@@ -182,8 +185,8 @@ class FeltRecord:
             msg = self._heard_of.popleft()
             it = msg.get("payload") or {}
             if msg.get("type") == bus.ANSWER_OBSERVED:
-                seen = it["measured"]
-                answers.append((*(it.get(k) for k in ("at", "who", "kind", "drive", "wish", "to_work", "file")), None if seen is None else np.asarray(seen, "<f4").tobytes()))
+                answers.append((*(it.get(k) for k in ("at", "who", "kind", "drive", "wish", "to_work", "file")),
+                                *(None if it.get(k) is None else np.asarray(it[k], "<f4").tobytes() for k in ("measured", "said", "push"))))
                 continue
             if msg.get("type") == bus.EXPRESSION_FIRED:
                 lines.append((it["ts"], it["composite"], None, it.get("urge"), None, None, None))
@@ -196,7 +199,8 @@ class FeltRecord:
                 lines.append((wish, drive, json.dumps(because) if because else None, imbalance.get("urgency", it.get("urge")), *end))
         if answers:
             with closing(self._open()) as c, c:
-                c.executemany("INSERT OR REPLACE INTO answers VALUES (?, ?, ?, ?, ?, ?, ?, ?)", answers)
+                c.executemany("""INSERT OR REPLACE INTO answers (at, who, kind, drive, wish, to_work, file, measured, said, push)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", answers)
         if lines:
             with closing(self._open()) as c, c:      # an act can be told of before its wish: whichever comes second completes the line
                 c.executemany("""INSERT INTO wishes VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (at, asked_by) DO UPDATE SET

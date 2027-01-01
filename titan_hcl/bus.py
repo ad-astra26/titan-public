@@ -164,6 +164,9 @@ MAKER_PRESENCE_VERIFIED = "MAKER_PRESENCE_VERIFIED"
 
 WORLD_ANSWERED = "WORLD_ANSWERED"
 ANSWER_OBSERVED = "ANSWER_OBSERVED"
+# What somebody brought him moves him ("He feels through the door"): outer_interface_worker -> the four programs of body and mind, one message for each
+# {part, values: what is added to each value it senses, half_s: after how long half of it is gone}. They hold it and let it fade (`felt_push.rs`).
+FELT_PUSH = "FELT_PUSH"
 
 PERSON_TURN_PRESENCE = "PERSON_TURN_PRESENCE"
 

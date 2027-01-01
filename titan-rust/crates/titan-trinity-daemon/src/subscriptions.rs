@@ -19,6 +19,8 @@ pub const INNER_BODY_TOPICS: &[&str] = &[
     // targeting this daemon when the polarity-homeostat fires; sovereign-half
     // + part filtering happens at payload-decode time.
     "CORRECTIVE_NUDGE",
+    // what somebody brings him moves him; held here and let go (`felt_push.rs`).
+    "FELT_PUSH",
 ];
 
 /// REQUIRED bus subscriptions for `titan-inner-mind-rs`.
@@ -31,6 +33,8 @@ pub const INNER_MIND_TOPICS: &[&str] = &[
     "KERNEL_EPOCH_TICK",
     // C / — see body topics above.
     "CORRECTIVE_NUDGE",
+    // what somebody brings him moves him; held here and let go (`felt_push.rs`).
+    "FELT_PUSH",
 ];
 
 /// REQUIRED bus subscriptions for `titan-inner-spirit-rs`. Inner-spirit does NOT subscribe to topology (it's the
@@ -57,6 +61,8 @@ pub const OUTER_BODY_TOPICS: &[&str] = &[
     "KERNEL_EPOCH_TICK",
     // C / — see INNER_BODY_TOPICS.
     "CORRECTIVE_NUDGE",
+    // what somebody brings him moves him; held here and let go (`felt_push.rs`).
+    "FELT_PUSH",
 ];
 
 /// REQUIRED bus subscriptions for `titan-outer-mind-rs`.
@@ -69,6 +75,8 @@ pub const OUTER_MIND_TOPICS: &[&str] = &[
     "KERNEL_EPOCH_TICK",
     // C / — see INNER_BODY_TOPICS.
     "CORRECTIVE_NUDGE",
+    // what somebody brings him moves him; held here and let go (`felt_push.rs`).
+    "FELT_PUSH",
 ];
 
 /// REQUIRED bus subscriptions for `titan-outer-spirit-rs`.

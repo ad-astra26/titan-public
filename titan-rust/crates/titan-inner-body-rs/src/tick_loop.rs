@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use tokio::sync::Notify;
@@ -19,9 +19,9 @@ use titan_trinity_daemon::{
     load_restoring_cfg, observe, open_focus_input_if_present, open_neuromod_slot_if_present,
     read_focus_nudge, read_neuromod_gain, stateful_update, write_checkpoint_for_part,
     BalancedPulseEdges, CheckpointSnapshot, ContentGate, DriftAggregator, FiringSlotWriter,
-    FocusPart, GroundUpEnricher, JourneyAccumulator, JourneyTickInputs, Layer, PolarityHomeostat,
-    PolarityHomeostatCfg, PulseClockRole, PulseWatcher, RestoringCfg, Side, TrinitySide,
-    BODY_BALANCE_GIFT_TOPIC, BODY_GIFT_WEIGHTS, EXTREME_IMBALANCE_DETECTED_TOPIC,
+    FocusPart, GroundUpEnricher, HeldPush, JourneyAccumulator, JourneyTickInputs, Layer,
+    PolarityHomeostat, PolarityHomeostatCfg, PulseClockRole, PulseWatcher, RestoringCfg, Side,
+    TrinitySide, BODY_BALANCE_GIFT_TOPIC, BODY_GIFT_WEIGHTS, EXTREME_IMBALANCE_DETECTED_TOPIC,
     INNER_BODY_TOPICS,
 };
 
@@ -131,6 +131,8 @@ struct DaemonState {
     /// C / one-shot CORRECTIVE_NUDGE from inner-spirit-rs. `(dim_idx, signed_nudge)` — applied additively to
     /// enrichment_force on the next tick (one-shot per the pattern).
     pending_nudge: Option<(usize, f32)>,
+    /// what others brought him and he still holds.
+    held: HeldPush<5>,
 }
 
 async fn run_event_dispatcher(
@@ -205,6 +207,15 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
             // ground_up nudge once per epoch.
             if let Ok(mut s) = state.lock() {
                 s.epoch_pending = true;
+            }
+        }
+        "FELT_PUSH" => {
+            if let (Some(p), Ok(mut s)) =
+                (titan_bus::client::extract_payload(raw_bytes), state.lock())
+            {
+                if let Err(e) = s.held.hear("inner_body", &p, Instant::now()) {
+                    warn!(err = ?e, "FELT_PUSH refused");
+                }
             }
         }
         "CORRECTIVE_NUDGE" => {
@@ -474,9 +485,13 @@ async fn run_one_tick(
     // C / apply any pending CORRECTIVE_NUDGE BEFORE the
     // integrator runs — composing it into enrichment_force on the
     // dominant_dim (one-shot, consume-and-clear per the pattern).
-    let pending_nudge = {
+    let (pending_nudge, sensed) = {
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
-        s.pending_nudge.take()
+        // what he still holds is added to what he senses, never to the fallback kept for a stale cache.
+        (
+            s.pending_nudge.take(),
+            s.held.added_to(&raw, Instant::now()),
+        )
     };
     if let Some((dim_idx, signed_nudge)) = pending_nudge {
         if dim_idx < 5 {
@@ -485,7 +500,14 @@ async fn run_one_tick(
         }
     }
 
-    let x = stateful_update(&prev[..], &prev2[..], &raw[..], &enrichment[..], &obs, cfg);
+    let x = stateful_update(
+        &prev[..],
+        &prev2[..],
+        &sensed[..],
+        &enrichment[..],
+        &obs,
+        cfg,
+    );
     let mut body_state = [0.0_f32; 5];
     body_state.copy_from_slice(&x[..5]);
     *prev2 = *prev;

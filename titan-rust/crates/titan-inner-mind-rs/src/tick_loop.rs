@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::{anyhow, Context, Result};
 use tokio::sync::Notify;
@@ -18,9 +19,9 @@ use titan_trinity_daemon::{
     load_restoring_cfg, observe, open_focus_input_if_present, open_neuromod_slot_if_present,
     read_focus_nudge, read_neuromod_gain, stateful_update, write_checkpoint_for_part,
     BalancedPulseEdges, CheckpointSnapshot, ContentGate, DriftAggregator, FiringSlotWriter,
-    FocusPart, GroundUpEnricher, JourneyAccumulator, JourneyTickInputs, Layer, PolarityHomeostat,
-    PolarityHomeostatCfg, PulseClockRole, PulseWatcher, RestoringCfg, Side, TrinitySide,
-    EXTREME_IMBALANCE_DETECTED_TOPIC, INNER_MIND_TOPICS, MIND_BALANCE_GIFT_TOPIC,
+    FocusPart, GroundUpEnricher, HeldPush, JourneyAccumulator, JourneyTickInputs, Layer,
+    PolarityHomeostat, PolarityHomeostatCfg, PulseClockRole, PulseWatcher, RestoringCfg, Side,
+    TrinitySide, EXTREME_IMBALANCE_DETECTED_TOPIC, INNER_MIND_TOPICS, MIND_BALANCE_GIFT_TOPIC,
     MIND_GIFT_WEIGHTS,
 };
 
@@ -112,6 +113,8 @@ struct DaemonState {
     shutdown_requested: bool,
     /// C / one-shot CORRECTIVE_NUDGE from inner-spirit-rs.
     pending_nudge: Option<(usize, f32)>,
+    /// what others brought him and he still holds.
+    held: HeldPush<MIND_DIMS>,
 }
 
 async fn run_event_dispatcher(
@@ -180,6 +183,15 @@ fn handle_bus_message(msg_type: &str, raw_bytes: &[u8], state: &Arc<Mutex<Daemon
             // ground_up nudge once per epoch.
             if let Ok(mut s) = state.lock() {
                 s.epoch_pending = true;
+            }
+        }
+        "FELT_PUSH" => {
+            if let (Some(p), Ok(mut s)) =
+                (titan_bus::client::extract_payload(raw_bytes), state.lock())
+            {
+                if let Err(e) = s.held.hear("inner_mind", &p, Instant::now()) {
+                    warn!(err = ?e, "FELT_PUSH refused");
+                }
             }
         }
         "CORRECTIVE_NUDGE" => {
@@ -434,9 +446,13 @@ async fn run_one_tick(
     let obs = observe(&prev[..], &prev2[..]);
     *last_obs_restored = Some(obs);
     // C / apply pending CORRECTIVE_NUDGE before stateful_update.
-    let pending_nudge = {
+    let (pending_nudge, sensed) = {
         let mut s = state.lock().map_err(|e| anyhow!("state lock: {e}"))?;
-        s.pending_nudge.take()
+        // what he still holds is added to what he senses, never to the fallback kept for a stale cache.
+        (
+            s.pending_nudge.take(),
+            s.held.added_to(&raw, Instant::now()),
+        )
     };
     if let Some((dim_idx, signed_nudge)) = pending_nudge {
         if dim_idx < MIND_DIMS {
@@ -445,7 +461,14 @@ async fn run_one_tick(
         }
     }
 
-    let x = stateful_update(&prev[..], &prev2[..], &raw[..], &enrichment[..], &obs, cfg);
+    let x = stateful_update(
+        &prev[..],
+        &prev2[..],
+        &sensed[..],
+        &enrichment[..],
+        &obs,
+        cfg,
+    );
     let mut mind_state = [0.0_f32; MIND_DIMS];
     mind_state.copy_from_slice(&x[..MIND_DIMS]);
     *prev2 = *prev;

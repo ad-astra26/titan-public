@@ -1690,6 +1690,7 @@ save_recipes_every_s = 300.0           # narrator.save_dynamic_recipes() cadence
 publisher_cadence_s = 2.5              # OUTER_INTERFACE_STATS_UPDATED coalesce window
 kin_signature_cadence_s = 2.5          # KIN_SIGNATURE_UPDATED coalesce window
 kin_society_cadence_s = 10.0           # KIN_SOCIETY_UPDATED coalesce window
+moved_by_pictures = true               # what others paint for him moves his body and mind; false = it is only seen and written down
 speak_hint_ttl_ms = 200                # WORD_PERTURBATION_HINT consumer-side TTL gate
 
 

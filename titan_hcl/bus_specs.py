@@ -63,6 +63,8 @@ MSG_SPECS: dict[str, BusMsgSpec] = {
     "ADVISOR_REFRACTORY_STATE": BusMsgSpec("ADVISOR_REFRACTORY_STATE", priority=1, coalesce=("titan_id",)),
     "SPEAK_REQUEST_PENDING":    BusMsgSpec("SPEAK_REQUEST_PENDING",    priority=2, coalesce=("request_id",)),
     "WORD_PERTURBATION_HINT":   BusMsgSpec("WORD_PERTURBATION_HINT",   priority=2),
+    # a push that is lost in one part and arrives in another would be a feeling nobody had.
+    "FELT_PUSH":                BusMsgSpec("FELT_PUSH",                priority=1),
 
     # outer_interface_worker periodic stats publishers.
     # Coalesce by titan_id so under backpressure the freshest snapshot wins

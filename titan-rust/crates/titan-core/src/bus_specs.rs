@@ -267,6 +267,12 @@ pub static SPECS: phf::Map<&'static str, BusMsgSpec> = phf_map! {
         ttl_ms: None, catalog: Catalog::FilterDownCascade,
     },
 
+    // what somebody brought him moves one part of body or mind; held there and let go.
+    "FELT_PUSH" => BusMsgSpec {
+        name: "FELT_PUSH", priority: Priority::P1, coalesce_by: None,
+        ttl_ms: None, catalog: Catalog::FilterDownCascade,
+    },
+
     // ── Observatory (1, P3 drop-newest) ──
     "OBSERVATORY_EVENT" => BusMsgSpec {
         name: "OBSERVATORY_EVENT", priority: Priority::P3, coalesce_by: None,
@@ -435,7 +441,7 @@ pub static SPECS: phf::Map<&'static str, BusMsgSpec> = phf_map! {
 };
 
 /// Total spec count expected at
-pub const SPECS_COUNT_V0_1_0: usize = 45 + 5 + 8 + 25 + 2 + 2 + 1;
+pub const SPECS_COUNT_V0_1_0: usize = 45 + 5 + 8 + 25 + 2 + 2 + 1 + 1;
 
 /// Default spec for any message type not explicitly listed (per Python `bus_specs.DEFAULT_SPEC`). Canonical name
 /// `<default>`, priority P2, no coalesce, no ttl, default catalog. Used by broker for unmapped types.

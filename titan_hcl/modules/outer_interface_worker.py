@@ -12,7 +12,8 @@ from typing import Any, Optional
 from titan_hcl import bus
 from titan_hcl.core.module_error_handler import with_error_envelope
 from titan_hcl.errors import Severity as _phase11_sev
-from titan_hcl.logic.what_came import observe
+from titan_hcl.logic import what_a_picture_says
+from titan_hcl.logic.what_came import HIMSELF, observe
 
 logger = logging.getLogger("outer_interface_worker")
 
@@ -46,6 +47,7 @@ _OUTER_INTERFACE_WORKER_SUBSCRIBE_TOPICS: list[str] = [
     bus.EXPRESSION_FIRED,          # cognitive_worker (composite ∈ SPEAK/SOCIAL/ART/MUSIC/KIN)
     bus.ACTION_RESULT,             # an act of his ended: the work it made is seen or heard
     bus.WORLD_ANSWERED,            # API → somebody brought him a work
+    bus.DREAM_STATE_CHANGED,       # he falls asleep: he learns what his own pictures say of him
     bus.CONVERSATION_STIMULUS,     # chat / outer dispatch → narrator perturbation pre-compute
     bus.SPEAK_REQUEST_PENDING,     # cognitive_worker → compute WORD_PERTURBATION_HINT
     # Kin resonance signal — substantive kin-related bus event today
@@ -476,6 +478,11 @@ def _dispatch_msg(msg: dict, msg_type: str, state_refs: dict,
         _handle_what_came(msg, outer_interface, send_queue, name)
         return
 
+    if msg_type == bus.DREAM_STATE_CHANGED:
+        if payload.get("is_dreaming"):
+            _learn_in_his_sleep(state_refs)
+        return
+
     if msg_type == bus.CONVERSATION_STIMULUS:
         _handle_conversation_stimulus(payload, state_refs, outer_interface)
         return
@@ -608,8 +615,39 @@ def _handle_what_came(msg: dict, outer_interface, send_queue, name: str) -> None
     if seen is None:
         return
     outer_interface.count_what_came()
+    if seen["who"] != HIMSELF and seen["kind"] == "picture":
+        _let_it_move_him(seen, send_queue, name)
     _send_msg(send_queue, bus.ANSWER_OBSERVED, name, "emot_cgn", seen)
     logger.info("[OuterInterfaceWorker] a %s by %s, %s", seen["kind"], seen["who"], "measured" if seen["measured"] else "could not be read")
+
+
+def _let_it_move_him(seen: dict, send_queue, name: str) -> None:
+    """The picture of somebody else says how he himself stood when he painted pictures like it; so far it moves his
+    body and mind (`what_a_picture_says.py`). What it said and what was pushed is written down with it.
+    """
+    try:
+        moved = what_a_picture_says.moves_him(seen["measured"], seen["at"])
+    except Exception as e:  # noqa: BLE001 — a picture that cannot be read must still be kept
+        logger.warning("[OuterInterfaceWorker] what the picture of %s says could not be read: %s", seen["who"], e, exc_info=True)
+        return
+    if moved is None:
+        return
+    seen["said"] = moved["said"].tolist()
+    if moved["push"] is None or not (get_params("outer_interface") or {}).get("moved_by_pictures", True):
+        return
+    seen["push"] = moved["push"].tolist()
+    for part, values in what_a_picture_says.by_part(moved["push"]).items():
+        # "all": the four programs listen for this type; each takes what is for its part
+        _send_msg(send_queue, bus.FELT_PUSH, name, "all", {"part": part, "values": values, "half_s": moved["half_s"]})
+    logger.info("[OuterInterfaceWorker] the picture of %s moves him, at most %.3f in one value", seen["who"], max(map(abs, seen["push"])))
+
+
+def _learn_in_his_sleep(state_refs: dict) -> None:
+    """Some seconds of reckoning, beside the work of this process and never twice at once."""
+    lesson = state_refs.get("lesson")
+    if lesson is None or not lesson.is_alive():
+        state_refs["lesson"] = threading.Thread(target=what_a_picture_says.lesson, daemon=True, name="reads-his-pictures")
+        state_refs["lesson"].start()
 
 
 def _handle_conversation_stimulus(payload: dict, state_refs: dict,
