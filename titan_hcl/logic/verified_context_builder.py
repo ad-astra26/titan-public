@@ -257,6 +257,7 @@ class _PooledConn:
 _SESSION_STABLE_STORES = frozenset({"self_insights", "social_graph"})
 _SESSION_CACHE_TTL_S = 120.0
 _SESSION_CACHE_MAX = 128
+_SLOW_LOOK_S = 1.0       # worth a line in the log: it names the store that made him slow
 
 
 class StoreRouter:
@@ -290,9 +291,13 @@ class StoreRouter:
                 _hit = self._session_cache.get(_ck)
                 if _hit is not None and _hit[0] > time.time():
                     return _hit[1]
+        began = time.monotonic()
         try:
             handler = getattr(self, f"_query_{store_key}", None)
             results = handler(parsed, limit) if handler else []
+            took = time.monotonic() - began
+            if took > _SLOW_LOOK_S:
+                logger.info("[VCB] looking into %s took %.1f s (time asked for: %s)", store_key, took, parsed.temporal_label or "any")
         except Exception as e:
             swallow_warn(f'[VCB] Store query failed for {store_key}', e,
                          key="logic.verified_context_builder.store_query_failed_for", throttle=100)

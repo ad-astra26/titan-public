@@ -79,6 +79,7 @@ class ChainArchive:
                 "CREATE INDEX IF NOT EXISTS idx_ca_source_recent "
                 "ON chain_archive(source, created_at)"
             )
+            db.execute("CREATE INDEX IF NOT EXISTS idx_ca_created ON chain_archive(created_at)")
             db.commit()
             db.close()
         except Exception as e:

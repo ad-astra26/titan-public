@@ -146,6 +146,10 @@ class ExperienceOrchestrator:
 
                 CREATE INDEX IF NOT EXISTS idx_exp_domain
                     ON experience_records(domain);
+                CREATE INDEX IF NOT EXISTS idx_exp_created
+                    ON experience_records(created_at);
+                CREATE INDEX IF NOT EXISTS idx_exp_outcome
+                    ON experience_records(outcome_score, created_at);
                 CREATE INDEX IF NOT EXISTS idx_exp_distilled
                     ON experience_records(distilled);
 
