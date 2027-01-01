@@ -148,8 +148,10 @@ class ExperienceOrchestrator:
                     ON experience_records(domain);
                 CREATE INDEX IF NOT EXISTS idx_exp_created
                     ON experience_records(created_at);
-                CREATE INDEX IF NOT EXISTS idx_exp_outcome
-                    ON experience_records(outcome_score, created_at);
+                -- With the words of each, so that a name is looked for without opening every experience.
+                CREATE INDEX IF NOT EXISTS idx_exp_outcome_words
+                    ON experience_records(outcome_score, created_at, domain, action_taken);
+                DROP INDEX IF EXISTS idx_exp_outcome;
                 CREATE INDEX IF NOT EXISTS idx_exp_distilled
                     ON experience_records(distilled);
 

@@ -2,7 +2,9 @@
 lived.
 """
 import logging
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -44,6 +46,36 @@ def test_one_look_does_not_read_everything(store, when, tmp_path):
     fitting = [x for x in lived if when == "ever" or now - 2 * DAY <= x[1] <= now - DAY]
     assert [r["timestamp"] for r in found] == [at for _, at in sorted(fitting, reverse=True)[:5]], "not his most important ones"
     assert 100 * len(steps) < LIVED, f"about {100 * len(steps)} steps for {LIVED} things lived"
+
+
+HEAVY = {"chain_archive": ("observation_snapshot", "domain, strategy_label"), "episodic_memory": ("felt_state", "description"),
+         "experience_records": ("context", "action_taken")}      # what lies beside the words, and where the words stand
+
+
+@pytest.mark.parametrize("name", ["Nobody", "Somebody"])
+@pytest.mark.parametrize("store", STORES)
+def test_a_name_is_looked_for_in_the_words_alone(store, name, tmp_path):
+    file, its_owner, table, columns, one = STORES[store]
+    its_owner(str(tmp_path / file))
+    (heavy, words), now, many = HEAVY[store], time.time(), 4000
+    writer = StoreRouter(data_dir=str(tmp_path))._connect(file)
+    given = dict.fromkeys(re.split(", ", columns))
+    rows = []
+    for k in range(many):
+        row = {**dict(zip(given, one(0.5, now - 300 * k))), **dict.fromkeys(words.split(", "), "met Somebody" if k == many - 1 else "alone"), heavy: "x" * 2000}
+        rows.append(tuple(row.values()))
+    writer.executemany(f"INSERT INTO {table} ({','.join(row)}) VALUES ({','.join('?' * len(row))})", rows)
+    writer.commit()
+    writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def read_so_far() -> int:
+        return int(re.search(r"rchar: (\d+)", Path("/proc/thread-self/io").read_text())[1])
+    before = read_so_far()
+    found = StoreRouter(data_dir=str(tmp_path)).query_store(store, ParsedQuery(entities=[name]), 5)
+    read = read_so_far() - before
+
+    assert [r["timestamp"] for r in found] == ([now - 300 * (many - 1)] if name == "Somebody" else [])
+    assert read < (tmp_path / file).stat().st_size / 10, f"{read:,} bytes read of {(tmp_path / file).stat().st_size:,}"
 
 
 def test_a_slow_look_says_which_store_it_was(tmp_path, monkeypatch, caplog):

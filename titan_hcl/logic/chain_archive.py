@@ -69,8 +69,11 @@ class ChainArchive:
             """)
             db.execute("CREATE INDEX IF NOT EXISTS idx_ca_source ON chain_archive(source)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_ca_domain ON chain_archive(domain)")
-            db.execute("CREATE INDEX IF NOT EXISTS idx_ca_outcome_recent ON chain_archive(outcome_score, created_at)")
-            db.execute("DROP INDEX IF EXISTS idx_ca_outcome")       # the one above does its work too
+            # With all that a question is compared with, so that a name is looked for without opening every thought.
+            db.execute("CREATE INDEX IF NOT EXISTS idx_ca_outcome_words "
+                       "ON chain_archive(outcome_score, created_at, confidence, domain, strategy_label)")
+            db.execute("DROP INDEX IF EXISTS idx_ca_outcome_recent")       # the one above does their work too
+            db.execute("DROP INDEX IF EXISTS idx_ca_outcome")
             db.execute("CREATE INDEX IF NOT EXISTS idx_ca_consolidated ON chain_archive(dream_consolidated)")
             db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_ca_unconsol_recent "

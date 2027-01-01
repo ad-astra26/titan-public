@@ -109,11 +109,11 @@ class EpisodicMemory:
             CREATE INDEX IF NOT EXISTS idx_ep_created
             ON episodic_memory(created_at)
         """)
-        # And his most important episodes of all, for a question without a time.
         self._conn.execute("""
-            CREATE INDEX IF NOT EXISTS idx_ep_significance
-            ON episodic_memory(significance, created_at)
+            CREATE INDEX IF NOT EXISTS idx_ep_significance_words
+            ON episodic_memory(significance, created_at, description)
         """)
+        self._conn.execute("DROP INDEX IF EXISTS idx_ep_significance")     # the one above does its work too
         self._conn.commit()
 
     def record_episode(
